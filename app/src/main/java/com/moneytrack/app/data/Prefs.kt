@@ -14,6 +14,22 @@ class Prefs(context: Context) {
     /** Day of month the budget cycle starts on (e.g. salary day). 1..28 */
     val monthStartDay: StateFlow<Int> = _monthStartDay
 
+    private val _smsEnabled = MutableStateFlow(sp.getBoolean(KEY_SMS, false))
+    val smsEnabled: StateFlow<Boolean> = _smsEnabled
+
+    fun setSmsEnabled(v: Boolean) {
+        sp.edit().putBoolean(KEY_SMS, v).apply()
+        _smsEnabled.value = v
+    }
+
+    private val _theme = MutableStateFlow(sp.getString(KEY_THEME, "dark") ?: "dark")
+    val theme: StateFlow<String> = _theme
+
+    fun setTheme(v: String) {
+        sp.edit().putString(KEY_THEME, v).apply()
+        _theme.value = v
+    }
+
     fun setCurrency(code: String) {
         sp.edit().putString(KEY_CURRENCY, code).apply()
         _currency.value = code
@@ -28,5 +44,7 @@ class Prefs(context: Context) {
     private companion object {
         const val KEY_CURRENCY = "currency"
         const val KEY_MONTH_START = "month_start"
+        const val KEY_SMS = "sms_enabled"
+        const val KEY_THEME = "theme"
     }
 }

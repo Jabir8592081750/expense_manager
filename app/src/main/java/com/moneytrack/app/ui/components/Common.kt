@@ -1,6 +1,11 @@
 package com.moneytrack.app.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import com.moneytrack.app.ui.theme.HeroGradient
+import com.moneytrack.app.ui.theme.cardGradient
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,20 +54,45 @@ fun SectionCard(
     action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(
-        modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    val shape = MaterialTheme.shapes.large
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cardGradient(), shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .padding(18.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
-            if (title != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    action?.invoke()
-                }
-                Spacer(Modifier.size(8.dp))
+        if (title != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                action?.invoke()
             }
-            content()
+            Spacer(Modifier.size(8.dp))
         }
+        content()
+    }
+}
+
+/** Black gradient card with white text: the app's signature look. */
+@Composable
+fun HeroCard(modifier: Modifier = Modifier, brush: Brush = HeroGradient, content: @Composable ColumnScope.() -> Unit) {
+    val shape = MaterialTheme.shapes.large
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(brush, shape)
+            .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.04f))), shape),
+    ) {
+        // soft white glow in the corner
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .size(180.dp)
+                .background(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.16f), Color.Transparent)), CircleShape),
+        )
+        Column(Modifier.padding(22.dp), content = content)
     }
 }
 

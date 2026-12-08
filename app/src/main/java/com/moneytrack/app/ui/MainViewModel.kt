@@ -8,6 +8,8 @@ import com.moneytrack.app.data.AppDatabase
 import com.moneytrack.app.data.Budget
 import com.moneytrack.app.data.Category
 import com.moneytrack.app.data.DefaultCategories
+import com.moneytrack.app.data.PendingSms
+import com.moneytrack.app.sms.SmsTracker
 import com.moneytrack.app.data.Prefs
 import com.moneytrack.app.data.SavingsDeposit
 import com.moneytrack.app.data.SavingsGoal
@@ -57,6 +59,9 @@ data class UiState(
     val totalSaved: Double = 0.0,
     val trend: List<PeriodTotal> = emptyList(),
     val allDeposits: List<SavingsDeposit> = emptyList(),
+    val pendingSms: List<PendingSms> = emptyList(),
+    val smsEnabled: Boolean = false,
+    val theme: String = "dark",
 ) {
     val balance: Double get() = income - expense
     val expenseCategories: List<Category> get() = categories.filter { it.type == TxType.EXPENSE }
@@ -90,11 +95,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         db.savings().observeDeposits(),
     ) { c, t, b, g, d -> DbData(c, t, b, g, d) }
 
-    val state: StateFlow<UiState> = combine(
-        dbData, prefs.currency, prefs.monthStartDay, periodOffset,
-    ) { data, currency, startDay, offset ->
-        build(data, currency, startDay, offset)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+    private data class Settings(val currency: String, val startDay: Int, val sms: Boolean, val theme: String, val offset: Int)
+
+    private val settings = combine(prefs.currency, prefs.monthStartDay, prefs.smsEnabled, prefs.theme, periodOffset) { c, d, sms, t, o ->
+        Settings(c, d, sms, t, o)
+    }
+
+    val state: StateFlow<UiState> = combine(dbData, db.pendingSms().observePending(), settings) { data, pending, st ->
+        build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState(theme = prefs.theme.value))
+
+    /** SMS review popup: open flag and the SMS to show first (from a notification tap). */
+    val reviewOpen = MutableStateFlow(false)
+    val reviewPreferredId = MutableStateFlow<Long?>(null)
+
+    fun openReview(preferredId: Long? = null) {
+        reviewPreferredId.value = preferredId
+        reviewOpen.value = true
+    }
+    fun closeReview() { reviewOpen.value = false; reviewPreferredId.value = null }
+
+    fun saveFromSms(sms: PendingSms, t: Transaction) = io {
+        db.transactions().upsert(t)
+        db.pendingSms().setStatus(sms.id, PendingSms.STATUS_DONE)
+        SmsTracker.cancel(getApplication(), sms.id)
+        if (reviewPreferredId.value == sms.id) reviewPreferredId.value = null
+    }
+
+    fun ignoreSms(sms: PendingSms) = io {
+        db.pendingSms().setStatus(sms.id, PendingSms.STATUS_IGNORED)
+        SmsTracker.cancel(getApplication(), sms.id)
+        if (reviewPreferredId.value == sms.id) reviewPreferredId.value = null
+    }
+
+    fun ignoreAllSms() = io { db.pendingSms().ignoreAll() }
+
+    fun scanInbox(days: Int, onDone: (Int) -> Unit) = viewModelScope.launch {
+        val n = withContext(Dispatchers.IO) { SmsTracker.scanInbox(getApplication(), days) }
+        onDone(n)
+    }
 
     private fun build(d: DbData, currency: String, startDay: Int, offset: Int): UiState {
         val today = LocalDate.now()

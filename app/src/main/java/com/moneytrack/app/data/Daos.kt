@@ -76,3 +76,18 @@ interface SavingsDao {
     @Delete
     suspend fun deleteDeposit(item: SavingsDeposit)
 }
+
+@Dao
+interface PendingSmsDao {
+    @Query("SELECT * FROM pending_sms WHERE status = 'PENDING' ORDER BY date DESC")
+    fun observePending(): Flow<List<PendingSms>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(item: PendingSms): Long
+
+    @Query("UPDATE pending_sms SET status = :status WHERE id = :id")
+    suspend fun setStatus(id: Long, status: String)
+
+    @Query("UPDATE pending_sms SET status = 'IGNORED' WHERE status = 'PENDING'")
+    suspend fun ignoreAll()
+}

@@ -22,6 +22,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,6 +70,7 @@ private sealed interface SettingsDialog {
     data object Currency : SettingsDialog
     data object StartDay : SettingsDialog
     data class EditCategory(val category: Category?) : SettingsDialog
+    data object ChangePassword : SettingsDialog
 }
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -73,6 +83,15 @@ fun SettingsScreen(
     onSaveCategory: (Category) -> Unit,
     onDeleteCategory: (Category) -> Unit,
     onExport: () -> Unit,
+    onTheme: (String) -> Unit,
+    onSmsToggle: (Boolean) -> Unit,
+    onScanInbox: () -> Unit,
+    userEmail: String,
+    biometricAvailable: Boolean,
+    biometricEnabled: Boolean,
+    onBiometricToggle: (Boolean) -> Unit,
+    onChangePassword: (old: String, new: String) -> Boolean,
+    onLock: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
@@ -82,11 +101,71 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
+            SectionCard(title = "Bank SMS tracking") {
+                ListItem(
+                    headlineContent = { Text("Track bank SMS") },
+                    supportingContent = { Text("Pop up a notification when your bank texts a debit or credit, so you can categorize it") },
+                    leadingContent = { Icon(Icons.Default.Sms, null) },
+                    trailingContent = { Switch(checked = s.smsEnabled, onCheckedChange = onSmsToggle) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                if (s.smsEnabled) {
+                    ListItem(
+                        headlineContent = { Text("Scan recent SMS") },
+                        supportingContent = { Text("Find bank transactions from the last 30 days") },
+                        leadingContent = { Icon(Icons.Default.Refresh, null) },
+                        modifier = Modifier.clickable(onClick = onScanInbox),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+            }
+        }
+        item {
+            SectionCard(title = "Appearance") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("dark" to "Dark", "light" to "Light", "system" to "System").forEachIndexed { i, (k, l) ->
+                        SegmentedButton(selected = s.theme == k, onClick = { onTheme(k) }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(l) }
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard(title = "Account & security") {
+                ListItem(
+                    headlineContent = { Text("Signed in as") },
+                    supportingContent = { Text(userEmail) },
+                    leadingContent = { Icon(Icons.Default.Person, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                if (biometricAvailable) {
+                    ListItem(
+                        headlineContent = { Text("Fingerprint unlock") },
+                        leadingContent = { Icon(Icons.Default.Fingerprint, null) },
+                        trailingContent = { Switch(checked = biometricEnabled, onCheckedChange = onBiometricToggle) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+                ListItem(
+                    headlineContent = { Text("Change password") },
+                    leadingContent = { Icon(Icons.Default.Key, null) },
+                    modifier = Modifier.clickable { dialog = SettingsDialog.ChangePassword },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text("Lock app now") },
+                    leadingContent = { Icon(Icons.Default.Lock, null) },
+                    modifier = Modifier.clickable(onClick = onLock),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+        item {
             SectionCard(title = "General") {
                 ListItem(
                     headlineContent = { Text("Currency") },
                     supportingContent = { Text(s.currency) },
                     modifier = Modifier.clickable { dialog = SettingsDialog.Currency },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
                     headlineContent = { Text("Month starts on") },
@@ -94,12 +173,14 @@ fun SettingsScreen(
                         Text(if (s.monthStartDay == 1) "1st (calendar month)" else "Day ${s.monthStartDay} of each month (e.g. salary day)")
                     },
                     modifier = Modifier.clickable { dialog = SettingsDialog.StartDay },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
                     headlineContent = { Text("Export to CSV") },
                     supportingContent = { Text("Save all transactions and savings as a spreadsheet file") },
                     leadingContent = { Icon(Icons.Default.FileDownload, null) },
                     modifier = Modifier.clickable(onClick = onExport),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
         }
@@ -223,6 +304,34 @@ fun SettingsScreen(
                         TextButton(onClick = { dialog = null }) { Text("Cancel") }
                     }
                 },
+            )
+        }
+        SettingsDialog.ChangePassword -> {
+            var old by remember { mutableStateOf("") }
+            var new1 by remember { mutableStateOf("") }
+            var new2 by remember { mutableStateOf("") }
+            var err by remember { mutableStateOf<String?>(null) }
+            val pwKb = KeyboardOptions(keyboardType = KeyboardType.Password)
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("Change password") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(old, { old = it; err = null }, label = { Text("Current password") }, singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(), keyboardOptions = pwKb)
+                        OutlinedTextField(new1, { new1 = it; err = null }, label = { Text("New password (6+ characters)") }, singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(), keyboardOptions = pwKb)
+                        OutlinedTextField(new2, { new2 = it; err = null }, label = { Text("Confirm new password") }, singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(), keyboardOptions = pwKb)
+                        err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = new1.length >= 6 && new1 == new2, onClick = {
+                        if (onChangePassword(old, new1)) dialog = null else err = "Current password is wrong"
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
             )
         }
         null -> {}

@@ -2,7 +2,19 @@ package com.moneytrack.app
 
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import androidx.activity.viewModels
+import androidx.compose.material3.MaterialTheme
+import androidx.fragment.app.FragmentActivity
+import com.moneytrack.app.auth.AuthStore
+import com.moneytrack.app.auth.Biometric
+import com.moneytrack.app.auth.LockState
+import com.moneytrack.app.sms.SmsTracker
+import com.moneytrack.app.ui.screens.LoginScreen
+import com.moneytrack.app.ui.screens.SetupAccountScreen
+import com.moneytrack.app.ui.screens.SmsReviewDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -52,15 +63,67 @@ import com.moneytrack.app.ui.screens.TransactionsScreen
 import com.moneytrack.app.ui.theme.MoneyTheme
 import java.time.LocalDate
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private val vm: MainViewModel by viewModels()
+    private lateinit var auth: AuthStore
+    private var unlocked by mutableStateOf(LockState.unlocked)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        auth = AuthStore(this)
+        handleIntent(intent)
         setContent {
-            MoneyTheme {
-                Surface(Modifier.fillMaxSize()) { App() }
+            val theme by vm.prefs.theme.collectAsStateWithLifecycle()
+            MoneyTheme(theme) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    var hasAccount by remember { mutableStateOf(auth.hasAccount) }
+                    val bioAvailable = remember { Biometric.available(this@MainActivity) }
+                    when {
+                        !hasAccount -> SetupAccountScreen(bioAvailable) { name, email, pw, bio ->
+                            auth.createAccount(name, email, pw, bio)
+                            hasAccount = true
+                            unlock()
+                        }
+                        !unlocked -> LoginScreen(
+                            savedEmail = auth.email,
+                            biometricEnabled = auth.biometricEnabled && bioAvailable,
+                            onLogin = { e, p -> auth.verify(e, p).also { if (it) unlock() } },
+                            onBiometric = { Biometric.prompt(this@MainActivity, onSuccess = { unlock() }) },
+                        )
+                        else -> App(vm, auth, bioAvailable, onLock = { lock() })
+                    }
+                }
             }
         }
+    }
+
+    private fun unlock() { LockState.unlocked = true; unlocked = true }
+    private fun lock() { LockState.unlocked = false; unlocked = false }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val id = intent?.getLongExtra(SmsTracker.EXTRA_PENDING_ID, -1L) ?: -1L
+        if (id > 0) {
+            vm.openReview(id)
+            intent?.removeExtra(SmsTracker.EXTRA_PENDING_ID)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) LockState.backgroundedAt = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val bg = LockState.backgroundedAt
+        if (bg > 0 && System.currentTimeMillis() - bg > LockState.RELOCK_AFTER_MS) lock()
+        LockState.backgroundedAt = 0L
     }
 }
 
@@ -70,14 +133,17 @@ private val Tabs = listOf(
     Tab("home", "Home", Icons.Default.Home, "Money Tracker"),
     Tab("history", "History", Icons.Default.History, "Transactions"),
     Tab("budgets", "Budgets", Icons.Default.PieChart, "Budgets"),
-    Tab("savings", "Savings", Icons.Default.Savings, "Savings goals"),
+    Tab("savings", "Savings", Icons.Default.Savings, "Savings"),
     Tab("settings", "Settings", Icons.Default.Settings, "Settings"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun App(vm: MainViewModel = viewModel()) {
+private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLock: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
+    val reviewOpen by vm.reviewOpen.collectAsStateWithLifecycle()
+    val preferredId by vm.reviewPreferredId.collectAsStateWithLifecycle()
+    var bioEnabled by remember { mutableStateOf(auth.biometricEnabled) }
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
@@ -88,6 +154,50 @@ private fun App(vm: MainViewModel = viewModel()) {
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) vm.exportCsv(uri) { ok ->
             Toast.makeText(ctx, if (ok) "Exported" else "Export failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val ok = res[Manifest.permission.RECEIVE_SMS] == true
+        vm.prefs.setSmsEnabled(ok)
+        if (ok) {
+            vm.scanInbox(30) { n ->
+                Toast.makeText(ctx, if (n > 0) "Found $n bank SMS to review" else "SMS tracking is on", Toast.LENGTH_SHORT).show()
+                if (n > 0) vm.openReview()
+            }
+        } else {
+            Toast.makeText(
+                ctx,
+                "SMS permission blocked. Open App info > ⋮ > Allow restricted settings, then try again.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+    val onSmsToggle: (Boolean) -> Unit = { on ->
+        if (!on) vm.prefs.setSmsEnabled(false)
+        else {
+            val perms = mutableListOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
+            if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+            smsPermLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    // SMS review popup
+    if (reviewOpen) {
+        val list = s.pendingSms
+        if (list.isEmpty()) {
+            if (s.loaded) androidx.compose.runtime.LaunchedEffect(Unit) { vm.closeReview() }
+        } else {
+            val current = list.firstOrNull { it.id == preferredId } ?: list.first()
+            SmsReviewDialog(
+                sms = current,
+                position = 1,
+                total = list.size,
+                s = s,
+                onSave = { t -> vm.saveFromSms(current, t) },
+                onIgnore = { vm.ignoreSms(current) },
+                onDismiss = { vm.closeReview() },
+            )
         }
     }
 
@@ -114,7 +224,7 @@ private fun App(vm: MainViewModel = viewModel()) {
         },
         floatingActionButton = {
             when (route) {
-                "home", "history" -> ExtendedFloatingActionButton(
+                "history" -> ExtendedFloatingActionButton(
                     onClick = { nav.navigate("tx?type=EXPENSE") },
                     icon = { Icon(Icons.Default.Add, null) },
                     text = { Text("Add") },
@@ -122,14 +232,21 @@ private fun App(vm: MainViewModel = viewModel()) {
                 "savings" -> ExtendedFloatingActionButton(
                     onClick = { addGoalRequest = true },
                     icon = { Icon(Icons.Default.Add, null) },
-                    text = { Text("New goal") },
+                    text = { Text("New savings") },
                 )
             }
         },
     ) { pad ->
         NavHost(nav, startDestination = "home") {
             composable("home") {
-                HomeScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, editTx, { go("history") }, { go("budgets") })
+                HomeScreen(
+                    s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, editTx, { go("history") }, { go("budgets") },
+                    userName = auth.name,
+                    pendingSmsCount = s.pendingSms.size,
+                    onReviewSms = { vm.openReview() },
+                    onAddExpense = { nav.navigate("tx?type=EXPENSE") },
+                    onAddIncome = { nav.navigate("tx?type=INCOME") },
+                )
             }
             composable("history") {
                 TransactionsScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, editTx)
@@ -155,6 +272,20 @@ private fun App(vm: MainViewModel = viewModel()) {
                         }
                     },
                     onExport = { exportLauncher.launch("money-tracker-${LocalDate.now()}.csv") },
+                    onTheme = vm.prefs::setTheme,
+                    onSmsToggle = onSmsToggle,
+                    onScanInbox = {
+                        vm.scanInbox(30) { n ->
+                            Toast.makeText(ctx, if (n > 0) "Found $n new bank SMS" else "No new bank SMS found", Toast.LENGTH_SHORT).show()
+                            if (n > 0) vm.openReview()
+                        }
+                    },
+                    userEmail = auth.email,
+                    biometricAvailable = bioAvailable,
+                    biometricEnabled = bioEnabled,
+                    onBiometricToggle = { auth.biometricEnabled = it; bioEnabled = it },
+                    onChangePassword = { old, new -> if (auth.checkPassword(old)) { auth.changePassword(new); true } else false },
+                    onLock = onLock,
                 )
             }
             composable(

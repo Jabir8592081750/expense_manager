@@ -73,3 +73,26 @@ val DefaultCategories = listOf(
     Category(name = "Side Income", emoji = "💸", color = 0xFF00897B, type = TxType.INCOME),
     Category(name = "Other Income", emoji = "💰", color = 0xFF689F38, type = TxType.INCOME),
 )
+
+/** A bank SMS detected by the app, waiting for the user to categorize it. */
+@Entity(tableName = "pending_sms", indices = [Index(value = ["smsHash"], unique = true)])
+data class PendingSms(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val smsHash: String,
+    val sender: String,
+    val body: String,
+    val amount: Double,
+    val currency: String,
+    val isCredit: Boolean,
+    val merchant: String,
+    val method: String,
+    val account: String,
+    val date: Long,
+    val status: String = STATUS_PENDING,
+) {
+    companion object {
+        const val STATUS_PENDING = "PENDING"
+        const val STATUS_DONE = "DONE"
+        const val STATUS_IGNORED = "IGNORED"
+    }
+}

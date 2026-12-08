@@ -46,6 +46,10 @@ import com.moneytrack.app.ui.UiState
 import com.moneytrack.app.ui.components.AmountField
 import com.moneytrack.app.ui.components.EmptyState
 import com.moneytrack.app.ui.components.SectionCard
+import com.moneytrack.app.ui.components.HeroCard
+import com.moneytrack.app.ui.theme.HeroGradientAlt
+import com.moneytrack.app.ui.theme.OnHero
+import com.moneytrack.app.ui.theme.OnHeroMuted
 import com.moneytrack.app.ui.theme.expenseColor
 import com.moneytrack.app.ui.theme.incomeColor
 import com.moneytrack.app.util.formatMoney
@@ -86,23 +90,23 @@ fun SavingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                Column(Modifier.padding(20.dp)) {
-                    Text("Total saved", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                    Text(formatMoney(s.totalSaved, cur), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                    val target = s.goals.sumOf { it.goal.target }
-                    if (target > 0) {
-                        Text(
-                            "${(s.totalSaved / target * 100).toInt()}% of all goals (${formatMoney(target, cur, false)})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        )
-                    }
-                }
+            HeroCard(brush = HeroGradientAlt) {
+                Text("TOTAL SAVINGS", style = MaterialTheme.typography.labelMedium, color = OnHeroMuted)
+                Spacer(Modifier.height(6.dp))
+                Text(formatMoney(s.totalSaved, cur), style = MaterialTheme.typography.displaySmall, color = OnHero, maxLines = 1)
+                val withTarget = s.goals.filter { it.goal.target > 0 }
+                val target = withTarget.sumOf { it.goal.target }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (target > 0) "${s.goals.size} savings · ${(withTarget.sumOf { it.saved } / target * 100).toInt()}% of targets reached"
+                    else "${s.goals.size} savings",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OnHeroMuted,
+                )
             }
         }
         if (s.goals.isEmpty()) {
-            item { EmptyState("🐷", "No savings goals yet", "Tap + to create a goal, like an emergency fund or a trip home.") }
+            item { EmptyState("🐷", "No savings yet", "Tap New savings to create one, like Home or Emergency fund, then add money to it any time.") }
         }
         items(s.goals, key = { it.goal.id }) { g ->
             GoalCard(
@@ -123,7 +127,7 @@ fun SavingsScreen(
         is SavingsDialog.ConfirmDelete -> AlertDialog(
             onDismissRequest = { dialog = null },
             title = { Text("Delete \"${d.goal.name}\"?") },
-            text = { Text("This removes the goal and all its deposit history.") },
+            text = { Text("This removes it and all its deposit history.") },
             confirmButton = { TextButton(onClick = { onDeleteGoal(d.goal); dialog = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
@@ -143,16 +147,23 @@ private fun GoalCard(
     onDelete: () -> Unit,
     onDeleteDeposit: (SavingsDeposit) -> Unit,
 ) {
+    val hasTarget = g.goal.target > 0
     SectionCard(Modifier.clickable(onClick = onToggle)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(g.goal.emoji, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(g.goal.name, style = MaterialTheme.typography.titleMedium)
-                Text("${formatMoney(g.saved, cur, false)} of ${formatMoney(g.goal.target, cur, false)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (hasTarget) "${formatMoney(g.saved, cur, false)} of ${formatMoney(g.goal.target, cur, false)}" else "No target · ${g.deposits.size} entries",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Text("${(g.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            if (hasTarget) Text("${(g.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            else Text(formatMoney(g.saved, cur, false), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
+        if (hasTarget) {
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
             progress = { g.fraction },
@@ -161,6 +172,7 @@ private fun GoalCard(
             trackColor = MaterialTheme.colorScheme.surfaceVariant,
             strokeCap = StrokeCap.Round,
         )
+        }
         val remaining = g.goal.target - g.saved
         g.goal.deadline?.let { dl ->
             val months = ChronoUnit.MONTHS.between(LocalDate.now().withDayOfMonth(1), dl.toLocalDate().withDayOfMonth(1))
@@ -172,7 +184,7 @@ private fun GoalCard(
             }
             Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } ?: run {
-            if (remaining <= 0) { Spacer(Modifier.height(6.dp)); Text("Goal reached! 🎉", style = MaterialTheme.typography.bodySmall) }
+            if (hasTarget && remaining <= 0) { Spacer(Modifier.height(6.dp)); Text("Goal reached! 🎉", style = MaterialTheme.typography.bodySmall) }
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,8 +194,8 @@ private fun GoalCard(
         if (expanded) {
             Spacer(Modifier.height(8.dp))
             Row {
-                TextButton(onClick = onEdit) { Text("Edit goal") }
-                TextButton(onClick = onDelete) { Text("Delete goal", color = expenseColor()) }
+                TextButton(onClick = onEdit) { Text("Edit") }
+                TextButton(onClick = onDelete) { Text("Delete", color = expenseColor()) }
             }
             if (g.deposits.isNotEmpty()) {
                 HorizontalDivider()
@@ -207,15 +219,15 @@ private fun GoalCard(
 @Composable
 private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, onSave: (SavingsGoal) -> Unit) {
     var name by remember { mutableStateOf(goal?.name ?: "") }
-    var emoji by remember { mutableStateOf(goal?.emoji ?: "🎯") }
-    var target by remember { mutableStateOf(goal?.target?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var emoji by remember { mutableStateOf(goal?.emoji ?: "🏠") }
+    var target by remember { mutableStateOf(goal?.target?.takeIf { it > 0 }?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var months by remember {
         mutableStateOf(goal?.deadline?.let { ChronoUnit.MONTHS.between(LocalDate.now(), it.toLocalDate()).coerceAtLeast(0).toString() } ?: "")
     }
-    val presets = listOf("🎯", "🛟", "✈️", "🏠", "🚗", "💍", "🎓", "📱", "🕋", "🎁")
+    val presets = listOf("🏠", "🛟", "✈️", "🚗", "💍", "🎓", "📱", "🕋", "🎁", "🎯")
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (goal == null) "New savings goal" else "Edit goal") },
+        title = { Text(if (goal == null) "New savings" else "Edit savings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -227,8 +239,8 @@ private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, o
                         )
                     }
                 }
-                OutlinedTextField(name, { name = it.take(40) }, label = { Text("Name, e.g. Emergency fund") }, singleLine = true)
-                AmountField(target, { target = it }, "Target amount", cur)
+                OutlinedTextField(name, { name = it.take(40) }, label = { Text("Name, e.g. Home") }, singleLine = true)
+                AmountField(target, { target = it }, "Target (optional)", cur)
                 OutlinedTextField(
                     months,
                     { v -> if (v.length <= 3 && v.all { it.isDigit() }) months = v },
@@ -239,15 +251,15 @@ private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, o
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && parseAmount(target) != null, onClick = {
+            TextButton(enabled = name.isNotBlank() && (target.isBlank() || parseAmount(target) != null), onClick = {
                 val m = months.toIntOrNull()?.takeIf { it > 0 }
                 onSave(
                     SavingsGoal(
                         id = goal?.id ?: 0,
                         name = name.trim(),
                         emoji = emoji,
-                        target = parseAmount(target)!!,
-                        deadline = m?.let { LocalDate.now().plusMonths(it.toLong()).toEpochMillisNoon() },
+                        target = parseAmount(target) ?: 0.0,
+                        deadline = if (parseAmount(target) != null) m?.let { LocalDate.now().plusMonths(it.toLong()).toEpochMillisNoon() } else null,
                         createdAt = goal?.createdAt ?: System.currentTimeMillis(),
                     ),
                 )

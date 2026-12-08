@@ -1,6 +1,16 @@
 package com.moneytrack.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import com.moneytrack.app.ui.components.HeroCard
+import com.moneytrack.app.ui.theme.HeroExpense
+import com.moneytrack.app.ui.theme.HeroIncome
+import com.moneytrack.app.ui.theme.OnHero
+import com.moneytrack.app.ui.theme.OnHeroMuted
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +66,11 @@ fun HomeScreen(
     onEditTx: (Long) -> Unit,
     onSeeAll: () -> Unit,
     onOpenBudgets: () -> Unit,
+    userName: String,
+    pendingSmsCount: Int,
+    onReviewSms: () -> Unit,
+    onAddExpense: () -> Unit,
+    onAddIncome: () -> Unit,
 ) {
     val cur = s.currency
     LazyColumn(
@@ -66,26 +81,70 @@ fun HomeScreen(
         item { PeriodSwitcher(s.period, s.periodOffset < 0, onPrev, onNext, onReset) }
 
         item {
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text("Balance this month", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text(
-                        formatMoney(s.balance, cur),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row {
-                        LabeledValue("Income", formatMoney(s.income, cur), incomeColor(), Modifier.weight(1f))
-                        LabeledValue("Spent", formatMoney(s.expense, cur), expenseColor(), Modifier.weight(1f))
+            val hour = java.time.LocalTime.now().hour
+            val greet = when (hour) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; else -> "Good evening" }
+            Text(
+                if (userName.isNotBlank()) "$greet, ${userName.substringBefore(' ')}" else greet,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        item {
+            HeroCard {
+                Text("BALANCE · ${s.period.label().uppercase()}", style = MaterialTheme.typography.labelMedium, color = OnHeroMuted)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    formatMoney(s.balance, cur),
+                    style = MaterialTheme.typography.displaySmall,
+                    color = OnHero,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row {
+                    Column(Modifier.weight(1f)) {
+                        Text("↓ Income", style = MaterialTheme.typography.labelMedium, color = OnHeroMuted)
+                        Text(formatMoney(s.income, cur), style = MaterialTheme.typography.titleMedium, color = HeroIncome, maxLines = 1)
                     }
-                    if (s.totalSaved != 0.0) {
-                        Spacer(Modifier.height(8.dp))
-                        LabeledValue("Total savings", formatMoney(s.totalSaved, cur), MaterialTheme.colorScheme.onPrimaryContainer)
+                    Column(Modifier.weight(1f)) {
+                        Text("↑ Spent", style = MaterialTheme.typography.labelMedium, color = OnHeroMuted)
+                        Text(formatMoney(s.expense, cur), style = MaterialTheme.typography.titleMedium, color = HeroExpense, maxLines = 1)
+                    }
+                }
+                if (s.totalSaved != 0.0) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Savings  ${formatMoney(s.totalSaved, cur)}", style = MaterialTheme.typography.labelLarge, color = OnHero)
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onAddExpense,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                    ) { Text("− Expense", fontWeight = FontWeight.SemiBold) }
+                    OutlinedButton(
+                        onClick = onAddIncome,
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    ) { Text("+ Income", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+
+        if (pendingSmsCount > 0) {
+            item {
+                SectionCard(Modifier.clickable(onClick = onReviewSms)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("💬", style = MaterialTheme.typography.headlineSmall)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (pendingSmsCount == 1) "1 bank SMS to review" else "$pendingSmsCount bank SMS to review",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text("Tap to pick the category and payment type", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("Review", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
