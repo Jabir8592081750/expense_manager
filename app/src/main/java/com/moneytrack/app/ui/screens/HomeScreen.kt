@@ -71,6 +71,7 @@ fun HomeScreen(
     onReviewSms: () -> Unit,
     onAddExpense: () -> Unit,
     onAddIncome: () -> Unit,
+    onOpenFamily: () -> Unit,
 ) {
     val cur = s.currency
     LazyColumn(
@@ -127,6 +128,23 @@ fun HomeScreen(
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                     ) { Text("+ Income", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+
+        if (s.family.joined && s.familyPeriod.size > 1) {
+            item {
+                SectionCard(Modifier.clickable(onClick = onOpenFamily), title = "Family · ${s.family.household?.name ?: ""}") {
+                    s.familyPeriod.forEach { m ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (m.isMe) "${m.name} (you)" else m.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (m.sharing || m.isMe) "spent ${formatMoney(m.expense, cur, false)}" else "not sharing",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (m.sharing || m.isMe) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }

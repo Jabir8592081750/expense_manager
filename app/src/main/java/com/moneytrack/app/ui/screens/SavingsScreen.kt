@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.moneytrack.app.data.SavingsDeposit
 import com.moneytrack.app.data.SavingsGoal
 import com.moneytrack.app.ui.GoalStatus
+import com.moneytrack.app.ui.RemotePotStatus
 import com.moneytrack.app.ui.UiState
 import com.moneytrack.app.ui.components.AmountField
 import com.moneytrack.app.ui.components.EmptyState
@@ -76,7 +77,9 @@ fun SavingsScreen(
     onDeleteGoal: (SavingsGoal) -> Unit,
     onAddDeposit: (SavingsDeposit) -> Unit,
     onDeleteDeposit: (SavingsDeposit) -> Unit,
+    onAddToFamilyPot: (RemotePotStatus, Double, String) -> Unit,
 ) {
+    var familyAdd by remember { mutableStateOf<RemotePotStatus?>(null) }
     var dialog by remember { mutableStateOf<SavingsDialog?>(null) }
     var expanded by rememberSaveable { mutableStateOf<Long?>(null) }
     androidx.compose.runtime.LaunchedEffect(showAddGoal) {
@@ -119,10 +122,72 @@ fun SavingsScreen(
                 onDeleteDeposit = onDeleteDeposit,
             )
         }
+        if (s.familyPots.isNotEmpty()) {
+            item { Text("From your family", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+            items(s.familyPots, key = { "f" + it.member.id + it.pot.uid }) { fp ->
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(fp.pot.emoji, style = MaterialTheme.typography.headlineSmall)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(fp.pot.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                (if (fp.pot.shared) "Shared by " else "") + fp.member.name +
+                                    (if (fp.pot.target > 0) " · ${formatMoney(fp.saved, cur, false)} of ${formatMoney(fp.pot.target, cur, false)}" else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(formatMoney(fp.saved, cur, false), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    if (fp.pot.target > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { fp.fraction },
+                            modifier = Modifier.fillMaxWidth().height(10.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            strokeCap = StrokeCap.Round,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (fp.pot.shared) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = { familyAdd = fp }) { Text("Add money") }
+                            Spacer(Modifier.width(12.dp))
+                            if (fp.mine != 0.0) Text("You added ${formatMoney(fp.mine, cur, false)}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        Text("View only. ${fp.member.name} can mark it as shared to let you add money.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+
+    familyAdd?.let { fp ->
+        var amount by remember(fp.pot.uid) { mutableStateOf("") }
+        var note by remember(fp.pot.uid) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { familyAdd = null },
+            title = { Text("Add to ${fp.pot.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AmountField(amount, { amount = it }, "Amount", cur)
+                    OutlinedTextField(note, { note = it.take(80) }, label = { Text("Note (optional)") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = parseAmount(amount) != null, onClick = {
+                    onAddToFamilyPot(fp, parseAmount(amount)!!, note.trim()); familyAdd = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { familyAdd = null }) { Text("Cancel") } },
+        )
     }
 
     when (val d = dialog) {
-        is SavingsDialog.EditGoal -> GoalDialog(d.goal, cur, onDismiss = { dialog = null }) { onSaveGoal(it); dialog = null }
+        is SavingsDialog.EditGoal -> GoalDialog(d.goal, cur, s.family.joined, onDismiss = { dialog = null }) { onSaveGoal(it); dialog = null }
         is SavingsDialog.Money -> MoneyDialog(d.goal, d.withdraw, cur, onDismiss = { dialog = null }) { onAddDeposit(it); dialog = null }
         is SavingsDialog.ConfirmDelete -> AlertDialog(
             onDismissRequest = { dialog = null },
@@ -153,7 +218,7 @@ private fun GoalCard(
             Text(g.goal.emoji, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(g.goal.name, style = MaterialTheme.typography.titleMedium)
+                Text(g.goal.name + if (g.goal.shared) "  · Shared" else "", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (hasTarget) "${formatMoney(g.saved, cur, false)} of ${formatMoney(g.goal.target, cur, false)}" else "No target · ${g.deposits.size} entries",
                     style = MaterialTheme.typography.bodySmall,
@@ -197,6 +262,14 @@ private fun GoalCard(
                 TextButton(onClick = onEdit) { Text("Edit") }
                 TextButton(onClick = onDelete) { Text("Delete", color = expenseColor()) }
             }
+            g.familyDeposits.take(20).forEach { d ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(d.date.toLocalDate().format(shortDayFormatter), Modifier.width(64.dp), style = MaterialTheme.typography.bodySmall)
+                    Text("${d.memberName}${if (d.note.isNotBlank()) " · " + d.note else ""}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    Text((if (d.amount >= 0) "+" else "") + formatMoney(d.amount, cur), style = MaterialTheme.typography.bodySmall,
+                        color = if (d.amount >= 0) incomeColor() else expenseColor())
+                }
+            }
             if (g.deposits.isNotEmpty()) {
                 HorizontalDivider()
                 g.deposits.take(20).forEach { d ->
@@ -217,13 +290,14 @@ private fun GoalCard(
 }
 
 @Composable
-private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, onSave: (SavingsGoal) -> Unit) {
+private fun GoalDialog(goal: SavingsGoal?, cur: String, familyJoined: Boolean, onDismiss: () -> Unit, onSave: (SavingsGoal) -> Unit) {
     var name by remember { mutableStateOf(goal?.name ?: "") }
     var emoji by remember { mutableStateOf(goal?.emoji ?: "🏠") }
     var target by remember { mutableStateOf(goal?.target?.takeIf { it > 0 }?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var months by remember {
         mutableStateOf(goal?.deadline?.let { ChronoUnit.MONTHS.between(LocalDate.now(), it.toLocalDate()).coerceAtLeast(0).toString() } ?: "")
     }
+    var shared by remember { mutableStateOf(goal?.shared ?: false) }
     val presets = listOf("🏠", "🛟", "✈️", "🚗", "💍", "🎓", "📱", "🕋", "🎁", "🎯")
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -248,6 +322,15 @@ private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, o
                     singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                 )
+                if (familyJoined) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Shared with family")
+                            Text("Family members can add money too", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Switch(checked = shared, onCheckedChange = { shared = it })
+                    }
+                }
             }
         },
         confirmButton = {
@@ -261,6 +344,7 @@ private fun GoalDialog(goal: SavingsGoal?, cur: String, onDismiss: () -> Unit, o
                         target = parseAmount(target) ?: 0.0,
                         deadline = if (parseAmount(target) != null) m?.let { LocalDate.now().plusMonths(it.toLong()).toEpochMillisNoon() } else null,
                         createdAt = goal?.createdAt ?: System.currentTimeMillis(),
+                        shared = shared,
                     ),
                 )
             }) { Text("Save") }

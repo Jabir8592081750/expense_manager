@@ -91,3 +91,51 @@ interface PendingSmsDao {
     @Query("UPDATE pending_sms SET status = 'IGNORED' WHERE status = 'PENDING'")
     suspend fun ignoreAll()
 }
+
+@Dao
+interface FamilyDao {
+    @Query("SELECT * FROM shared_deposits ORDER BY date DESC, id DESC")
+    fun observeSharedDeposits(): Flow<List<SharedDeposit>>
+
+    @Insert
+    suspend fun insertSharedDeposit(d: SharedDeposit)
+
+    @Delete
+    suspend fun deleteSharedDeposit(d: SharedDeposit)
+
+    @Query("SELECT * FROM shared_deposits")
+    suspend fun allSharedDeposits(): List<SharedDeposit>
+
+    @Query("SELECT * FROM remote_snapshots ORDER BY name")
+    fun observeSnapshots(): Flow<List<RemoteSnapshot>>
+
+    @Query("SELECT * FROM remote_snapshots")
+    suspend fun allSnapshots(): List<RemoteSnapshot>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putSnapshot(s: RemoteSnapshot)
+
+    @Query("DELETE FROM remote_snapshots WHERE memberId NOT IN (:keep)")
+    suspend fun deleteSnapshotsExcept(keep: List<Int>)
+
+    @Query("DELETE FROM remote_snapshots")
+    suspend fun clearSnapshots()
+
+    @Query("DELETE FROM shared_deposits")
+    suspend fun clearSharedDeposits()
+}
+
+@Dao
+interface SnapshotSourceDao {
+    @Query("SELECT * FROM transactions")
+    suspend fun transactions(): List<Transaction>
+
+    @Query("SELECT * FROM categories")
+    suspend fun categories(): List<Category>
+
+    @Query("SELECT * FROM goals")
+    suspend fun goals(): List<SavingsGoal>
+
+    @Query("SELECT * FROM deposits")
+    suspend fun deposits(): List<SavingsDeposit>
+}

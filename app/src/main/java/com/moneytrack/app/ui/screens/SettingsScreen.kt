@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -92,6 +93,7 @@ fun SettingsScreen(
     onBiometricToggle: (Boolean) -> Unit,
     onChangePassword: (old: String, new: String) -> Boolean,
     onLock: () -> Unit,
+    onOpenFamily: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
@@ -100,6 +102,22 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            SectionCard(title = "Family sharing") {
+                ListItem(
+                    headlineContent = { Text(if (s.family.joined) s.family.household?.name ?: "Household" else "Budget together") },
+                    supportingContent = {
+                        Text(
+                            if (s.family.joined) "${s.family.household?.members?.size ?: 1} members · your sharing is ${if (s.family.sharing) "on" else "off"}"
+                            else "Share spending and savings pots with your family",
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Default.Groups, null) },
+                    modifier = Modifier.clickable(onClick = onOpenFamily),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
         item {
             SectionCard(title = "Bank SMS tracking") {
                 ListItem(

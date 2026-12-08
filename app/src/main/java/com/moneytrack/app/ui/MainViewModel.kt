@@ -9,6 +9,17 @@ import com.moneytrack.app.data.Budget
 import com.moneytrack.app.data.Category
 import com.moneytrack.app.data.DefaultCategories
 import com.moneytrack.app.data.PendingSms
+import com.moneytrack.app.data.SharedDeposit
+import com.moneytrack.app.family.AppForeground
+import com.moneytrack.app.family.FamilyJson
+import com.moneytrack.app.family.Household
+import com.moneytrack.app.family.Member
+import com.moneytrack.app.family.MemberData
+import com.moneytrack.app.family.RemotePot
+import com.moneytrack.app.family.RemoteTx
+import com.moneytrack.app.family.SyncManager
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import com.moneytrack.app.sms.SmsTracker
 import com.moneytrack.app.data.Prefs
 import com.moneytrack.app.data.SavingsDeposit
@@ -34,9 +45,38 @@ data class BudgetStatus(val category: Category, val limit: Double, val spent: Do
     val remaining: Double get() = limit - spent
 }
 
-data class GoalStatus(val goal: SavingsGoal, val saved: Double, val deposits: List<SavingsDeposit>) {
+data class FamilyDepositView(val memberName: String, val amount: Double, val date: Long, val note: String)
+
+data class GoalStatus(
+    val goal: SavingsGoal,
+    val saved: Double,
+    val deposits: List<SavingsDeposit>,
+    val familyDeposits: List<FamilyDepositView> = emptyList(),
+) {
     val fraction: Float get() = if (goal.target <= 0) 0f else (saved / goal.target).toFloat().coerceIn(0f, 1f)
 }
+
+data class RemotePotStatus(
+    val member: Member,
+    val pot: RemotePot,
+    val saved: Double,
+    val mine: Double,
+) {
+    val fraction: Float get() = if (pot.target <= 0) 0f else (saved / pot.target).toFloat().coerceIn(0f, 1f)
+}
+
+data class MemberPeriod(val name: String, val isMe: Boolean, val sharing: Boolean, val income: Double, val expense: Double)
+
+data class FamilyState(
+    val joined: Boolean = false,
+    val household: Household? = null,
+    val sharing: Boolean = false,
+    val members: List<MemberData> = emptyList(),
+    val sharedDeposits: List<SharedDeposit> = emptyList(),
+    val lastSync: Long = 0L,
+    val error: String? = null,
+    val serverUrl: String = "",
+)
 
 data class PeriodTotal(val period: Period, val income: Double, val expense: Double)
 
@@ -62,6 +102,10 @@ data class UiState(
     val pendingSms: List<PendingSms> = emptyList(),
     val smsEnabled: Boolean = false,
     val theme: String = "dark",
+    val family: FamilyState = FamilyState(),
+    val familyPots: List<RemotePotStatus> = emptyList(),
+    val familyPeriod: List<MemberPeriod> = emptyList(),
+    val familyTransactions: List<Pair<String, RemoteTx>> = emptyList(),
 ) {
     val balance: Double get() = income - expense
     val expenseCategories: List<Category> get() = categories.filter { it.type == TxType.EXPENSE }
@@ -80,12 +124,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     val prefs = Prefs(app)
     private val periodOffset = MutableStateFlow(0)
+    val sync = SyncManager.get(app)
+    private val syncStatus = MutableStateFlow(0L to (null as String?))
+    private val kick = Channel<Unit>(Channel.CONFLATED)
+
+    private val familyFlow = combine(
+        db.family().observeSnapshots(),
+        db.family().observeSharedDeposits(),
+        sync.store.household,
+        sync.store.sharing,
+        syncStatus,
+    ) { snaps, shared, h, sharing, status ->
+        val members = snaps.mapNotNull { rs ->
+            val m = h?.members?.firstOrNull { it.id == rs.memberId } ?: return@mapNotNull null
+            FamilyJson.memberData(m, rs.json)
+        }
+        FamilyState(sync.store.joined, h, sharing, members, shared, status.first, status.second, sync.store.serverUrl)
+    }
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (db.categories().count() == 0) db.categories().insertAll(DefaultCategories)
         }
+        // Live family sync: every 10 s while the app is on screen, and right after local changes.
+        viewModelScope.launch {
+            while (true) {
+                if (AppForeground.visible && sync.store.joined) {
+                    try {
+                        sync.syncOnce()
+                        syncStatus.value = System.currentTimeMillis() to null
+                    } catch (e: Exception) {
+                        syncStatus.value = syncStatus.value.first to (e.message ?: "Sync failed")
+                    }
+                }
+                withTimeoutOrNull(10_000) { kick.receive() }
+            }
+        }
     }
+
+    fun requestSync() { kick.trySend(Unit) }
 
     private val dbData = combine(
         db.categories().observeAll(),
@@ -101,8 +178,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Settings(c, d, sms, t, o)
     }
 
-    val state: StateFlow<UiState> = combine(dbData, db.pendingSms().observePending(), settings) { data, pending, st ->
-        build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme)
+    val state: StateFlow<UiState> = combine(dbData, db.pendingSms().observePending(), settings, familyFlow) { data, pending, st, fam ->
+        withFamily(build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme), fam)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState(theme = prefs.theme.value))
 
     /** SMS review popup: open flag and the SMS to show first (from a notification tap). */
@@ -185,10 +262,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    private fun withFamily(s: UiState, f: FamilyState): UiState {
+        if (!f.joined || f.household == null) return s.copy(family = f)
+        val me = f.household.me
+        val nameOf = f.household.members.associate { it.id to it.name }
+        // All deposits anyone made, keyed by (ownerId, potUid)
+        data class Dep(val by: String, val owner: Int, val potUid: String, val amount: Double, val date: Long, val note: String)
+        val remoteDeps = f.members.flatMap { md -> md.deposits.map { Dep(md.member.name, it.potOwner, it.potUid, it.amount, it.date, it.note) } }
+        val myShared = f.sharedDeposits.map { Dep(nameOf[me] ?: "Me", it.ownerMemberId, it.potUid, it.amount, it.date, it.note) }
+
+        val goals = s.goals.map { g ->
+            val fromOthers = remoteDeps.filter { it.owner == me && it.potUid == "p${g.goal.id}" }
+            if (fromOthers.isEmpty()) g
+            else g.copy(
+                saved = g.saved + fromOthers.sumOf { it.amount },
+                familyDeposits = fromOthers.map { FamilyDepositView(it.by, it.amount, it.date, it.note) }.sortedByDescending { it.date },
+            )
+        }
+        val pots = f.members.flatMap { md ->
+            md.pots.map { pot ->
+                val all = remoteDeps.filter { it.owner == md.member.id && it.potUid == pot.uid } +
+                    myShared.filter { it.owner == md.member.id && it.potUid == pot.uid }
+                RemotePotStatus(md.member, pot, all.sumOf { it.amount }, myShared.filter { it.owner == md.member.id && it.potUid == pot.uid }.sumOf { it.amount })
+            }
+        }.sortedWith(compareByDescending<RemotePotStatus> { it.pot.shared }.thenBy { it.member.name })
+
+        val period = s.period
+        val periodRows = buildList {
+            add(MemberPeriod(nameOf[me] ?: "Me", true, f.sharing, s.income, s.expense))
+            f.household.others.forEach { m ->
+                val md = f.members.firstOrNull { it.member.id == m.id }
+                val tx = md?.transactions?.filter { period.contains(it.date) }.orEmpty()
+                add(MemberPeriod(m.name, false, m.sharing && md != null,
+                    tx.filter { it.type == "INCOME" }.sumOf { it.amount }, tx.filter { it.type != "INCOME" }.sumOf { it.amount }))
+            }
+        }
+        val famTx = f.members.flatMap { md -> md.transactions.filter { period.contains(it.date) }.map { md.member.name to it } }
+            .sortedByDescending { it.second.date }
+        return s.copy(
+            family = f,
+            goals = goals,
+            totalSaved = goals.sumOf { it.saved },
+            familyPots = pots,
+            familyPeriod = periodRows,
+            familyTransactions = famTx,
+        )
+    }
+
+    // ---- Family sync actions (all report errors through onDone) ----
+    private fun fam(onDone: (String?) -> Unit, block: suspend () -> Unit) = viewModelScope.launch {
+        val err = try { block(); syncStatus.value = System.currentTimeMillis() to null; null } catch (e: Exception) { e.message ?: "Something went wrong" }
+        onDone(err)
+    }
+    fun familyTest(url: String, onDone: (String?) -> Unit) = fam(onDone) { sync.testServer(url) }
+    fun familyCreate(url: String, name: String, household: String, onDone: (String?) -> Unit) = fam(onDone) { sync.create(url, name, household) }
+    fun familyJoin(url: String, name: String, code: String, share: Boolean, onDone: (String?) -> Unit) = fam(onDone) { sync.join(url, name, code, share) }
+    fun familySetSharing(on: Boolean) = viewModelScope.launch { sync.setSharing(on) }
+    fun familyNewCode(onDone: (String?) -> Unit) = fam(onDone) { sync.newCode() }
+    fun familyLeave(onDone: (String?) -> Unit) = fam(onDone) { sync.leave() }
+    fun familySyncNow(onDone: (String?) -> Unit) = fam(onDone) { sync.syncOnce() }
+    fun addToFamilyPot(p: RemotePotStatus, amount: Double, note: String) = io {
+        db.family().insertSharedDeposit(SharedDeposit(ownerMemberId = p.member.id, potUid = p.pot.uid, amount = amount, date = System.currentTimeMillis(), note = note))
+    }
+
     fun shiftPeriod(delta: Int) { periodOffset.value = (periodOffset.value + delta).coerceAtMost(0) }
     fun resetPeriod() { periodOffset.value = 0 }
 
-    private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) { block() }
+    private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) { block(); requestSync() }
 
     fun saveTransaction(t: Transaction) = io { db.transactions().upsert(t) }
     fun deleteTransaction(t: Transaction) = io { db.transactions().delete(t) }

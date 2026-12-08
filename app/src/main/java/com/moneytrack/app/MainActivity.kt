@@ -12,6 +12,9 @@ import com.moneytrack.app.auth.AuthStore
 import com.moneytrack.app.auth.Biometric
 import com.moneytrack.app.auth.LockState
 import com.moneytrack.app.sms.SmsTracker
+import com.moneytrack.app.family.AppForeground
+import com.moneytrack.app.ui.screens.FamilyActions
+import com.moneytrack.app.ui.screens.FamilyScreen
 import com.moneytrack.app.ui.screens.LoginScreen
 import com.moneytrack.app.ui.screens.SetupAccountScreen
 import com.moneytrack.app.ui.screens.SmsReviewDialog
@@ -116,11 +119,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppForeground.visible = false
         if (!isChangingConfigurations) LockState.backgroundedAt = System.currentTimeMillis()
     }
 
     override fun onStart() {
         super.onStart()
+        AppForeground.visible = true
+        vm.requestSync()
         val bg = LockState.backgroundedAt
         if (bg > 0 && System.currentTimeMillis() - bg > LockState.RELOCK_AFTER_MS) lock()
         LockState.backgroundedAt = 0L
@@ -246,6 +252,7 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onReviewSms = { vm.openReview() },
                     onAddExpense = { nav.navigate("tx?type=EXPENSE") },
                     onAddIncome = { nav.navigate("tx?type=INCOME") },
+                    onOpenFamily = { nav.navigate("family") },
                 )
             }
             composable("history") {
@@ -258,6 +265,7 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                 SavingsScreen(
                     s, pad, addGoalRequest, { addGoalRequest = false },
                     vm::saveGoal, vm::deleteGoal, vm::addDeposit, vm::deleteDeposit,
+                    onAddToFamilyPot = { p, a, n -> vm.addToFamilyPot(p, a, n) },
                 )
             }
             composable("settings") {
@@ -286,6 +294,22 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onBiometricToggle = { auth.biometricEnabled = it; bioEnabled = it },
                     onChangePassword = { old, new -> if (auth.checkPassword(old)) { auth.changePassword(new); true } else false },
                     onLock = onLock,
+                    onOpenFamily = { nav.navigate("family") },
+                )
+            }
+            composable("family") {
+                FamilyScreen(
+                    s, auth.name,
+                    FamilyActions(
+                        test = vm::familyTest,
+                        create = vm::familyCreate,
+                        join = vm::familyJoin,
+                        setSharing = { vm.familySetSharing(it) },
+                        newCode = vm::familyNewCode,
+                        leave = vm::familyLeave,
+                        syncNow = vm::familySyncNow,
+                    ),
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable(

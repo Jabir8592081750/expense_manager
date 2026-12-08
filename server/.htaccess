@@ -1,0 +1,8 @@
+# Pass the Authorization header to PHP and block direct access to config/schema.
+RewriteEngine On
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+<FilesMatch "^(config\.php|schema\.sql)$">
+  Require all denied
+</FilesMatch>
+Options -Indexes

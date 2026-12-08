@@ -42,6 +42,8 @@ data class SavingsGoal(
     val target: Double,
     val deadline: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Shared pots accept deposits from other household members. */
+    @androidx.room.ColumnInfo(defaultValue = "0") val shared: Boolean = false,
 )
 
 @Entity(tableName = "deposits", indices = [Index("goalId")])
@@ -96,3 +98,23 @@ data class PendingSms(
         const val STATUS_IGNORED = "IGNORED"
     }
 }
+
+/** Money I put into a pot owned by another household member. */
+@Entity(tableName = "shared_deposits")
+data class SharedDeposit(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ownerMemberId: Int,
+    val potUid: String,
+    val amount: Double,
+    val date: Long,
+    val note: String = "",
+)
+
+/** Latest snapshot received from another household member (raw JSON). */
+@Entity(tableName = "remote_snapshots")
+data class RemoteSnapshot(
+    @PrimaryKey val memberId: Int,
+    val name: String,
+    val version: Int,
+    val json: String,
+)
