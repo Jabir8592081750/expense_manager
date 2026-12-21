@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Switch
@@ -55,7 +56,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.moneytrack.app.data.Category
+import com.moneytrack.app.data.PayType
+import com.moneytrack.app.data.PaymentMethod
 import com.moneytrack.app.data.TxType
+import com.moneytrack.app.sms.SimOption
 import com.moneytrack.app.ui.UiState
 import com.moneytrack.app.ui.components.CategoryBadge
 import com.moneytrack.app.ui.components.SectionCard
@@ -71,6 +75,7 @@ private sealed interface SettingsDialog {
     data object Currency : SettingsDialog
     data object StartDay : SettingsDialog
     data class EditCategory(val category: Category?) : SettingsDialog
+    data class EditPayment(val method: PaymentMethod?) : SettingsDialog
     data object ChangePassword : SettingsDialog
 }
 
@@ -83,10 +88,17 @@ fun SettingsScreen(
     onStartDay: (Int) -> Unit,
     onSaveCategory: (Category) -> Unit,
     onDeleteCategory: (Category) -> Unit,
+    onSavePaymentMethod: (PaymentMethod) -> Unit,
+    onDeletePaymentMethod: (PaymentMethod) -> Unit,
     onExport: () -> Unit,
     onTheme: (String) -> Unit,
     onSmsToggle: (Boolean) -> Unit,
     onScanInbox: () -> Unit,
+    sims: List<SimOption>,
+    monitoredSims: Set<String>?,
+    hasPhonePermission: Boolean,
+    onRequestSimAccess: () -> Unit,
+    onToggleSim: (subId: Int, on: Boolean) -> Unit,
     userEmail: String,
     biometricAvailable: Boolean,
     biometricEnabled: Boolean,
@@ -94,6 +106,8 @@ fun SettingsScreen(
     onChangePassword: (old: String, new: String) -> Boolean,
     onLock: () -> Unit,
     onOpenFamily: () -> Unit,
+    versionName: String,
+    onCheckUpdate: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
@@ -135,6 +149,62 @@ fun SettingsScreen(
                         modifier = Modifier.clickable(onClick = onScanInbox),
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
+                    if (!hasPhonePermission || sims.isEmpty()) {
+                        ListItem(
+                            headlineContent = { Text("Choose which SIMs to monitor") },
+                            supportingContent = { Text("Allow SIM access so you can exclude your company SIM from tracking") },
+                            leadingContent = { Icon(Icons.Default.SimCard, null) },
+                            modifier = Modifier.clickable(onClick = onRequestSimAccess),
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    } else {
+                        Text(
+                            "SIMs to monitor",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp),
+                        )
+                        sims.forEach { sim ->
+                            val on = monitoredSims == null || sim.subId.toString() in monitoredSims
+                            ListItem(
+                                headlineContent = { Text(sim.label) },
+                                supportingContent = { Text("SIM ${sim.slot + 1}" + if (on) "" else " · not monitored") },
+                                leadingContent = { Icon(Icons.Default.SimCard, null) },
+                                trailingContent = { Switch(checked = on, onCheckedChange = { onToggleSim(sim.subId, it) }) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard(title = "Payment methods", action = {
+                TextButton(onClick = { dialog = SettingsDialog.EditPayment(null) }) {
+                    Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add")
+                }
+            }) {
+                if (s.paymentMethods.isEmpty()) {
+                    Text("Add your cards, bank and wallet so you can pick them when adding an expense.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text("Tap one to edit. For cards only the last 4 digits are stored.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    s.paymentMethods.forEach { m ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { dialog = SettingsDialog.EditPayment(m) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(32.dp).background(Color(m.color).copy(alpha = 0.18f), CircleShape), contentAlignment = Alignment.Center) {
+                                Text(if (m.last4.isNotBlank()) "••" else "💳", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(m.display, Modifier.weight(1f))
+                            Text(
+                                if (m.isCredit) "Credit card" else m.type.name.lowercase().replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -220,6 +290,17 @@ fun SettingsScreen(
                 Spacer(Modifier.width(12.dp))
                 Text(c.name, Modifier.weight(1f))
                 Text(if (c.type == TxType.INCOME) "Income" else "Expense", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        item {
+            SectionCard(title = "App updates") {
+                ListItem(
+                    headlineContent = { Text("Check for updates") },
+                    supportingContent = { Text("Version $versionName · installs the latest build from GitHub") },
+                    leadingContent = { Icon(Icons.Default.Refresh, null) },
+                    modifier = Modifier.clickable(onClick = onCheckUpdate),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
         }
         item {
@@ -319,6 +400,73 @@ fun SettingsScreen(
                 dismissButton = {
                     Row {
                         if (c != null) TextButton(onClick = { onDeleteCategory(c); dialog = null }) { Text("Delete") }
+                        TextButton(onClick = { dialog = null }) { Text("Cancel") }
+                    }
+                },
+            )
+        }
+        is SettingsDialog.EditPayment -> {
+            val m = d.method
+            var label by remember(m) { mutableStateOf(m?.label ?: "") }
+            var last4 by remember(m) { mutableStateOf(m?.last4 ?: "") }
+            var type by remember(m) { mutableStateOf(m?.type ?: PayType.CARD) }
+            var isCredit by remember(m) { mutableStateOf(m?.isCredit ?: false) }
+            var color by remember(m) { mutableStateOf(m?.color ?: Palette.first()) }
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text(if (m == null) "New payment method" else "Edit payment method") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            PayType.values().forEachIndexed { i, t ->
+                                SegmentedButton(
+                                    selected = type == t,
+                                    onClick = { type = t; if (t != PayType.CARD) isCredit = false },
+                                    shape = SegmentedButtonDefaults.itemShape(i, PayType.values().size),
+                                ) { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                            }
+                        }
+                        OutlinedTextField(label, { label = it.take(30) }, label = { Text("Name (e.g. HSBC, Emirates NBD)") }, singleLine = true)
+                        if (type == PayType.CARD) {
+                            OutlinedTextField(
+                                last4,
+                                { v -> if (v.length <= 4 && v.all { it.isDigit() }) last4 = v },
+                                label = { Text("Last 4 digits") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                            ListItem(
+                                headlineContent = { Text("Credit card") },
+                                supportingContent = { Text("Tracked and budgeted on the Audit tab") },
+                                trailingContent = { Switch(checked = isCredit, onCheckedChange = { isCredit = it }) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Palette.forEach { p ->
+                                Box(Modifier.size(if (p == color) 32.dp else 26.dp).background(Color(p), CircleShape).clickable { color = p })
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = label.isNotBlank(), onClick = {
+                        onSavePaymentMethod(
+                            PaymentMethod(
+                                id = m?.id ?: 0,
+                                label = label.trim(),
+                                type = type,
+                                last4 = if (type == PayType.CARD) last4 else "",
+                                color = color,
+                                isCredit = type == PayType.CARD && isCredit,
+                            ),
+                        )
+                        dialog = null
+                    }) { Text("Save") }
+                },
+                dismissButton = {
+                    Row {
+                        if (m != null) TextButton(onClick = { onDeletePaymentMethod(m); dialog = null }) { Text("Delete") }
                         TextButton(onClick = { dialog = null }) { Text("Cancel") }
                     }
                 },

@@ -127,8 +127,12 @@ fun EditTransactionScreen(
 
             if (type == TxType.EXPENSE) {
                 Text("Paid with", style = MaterialTheme.typography.titleSmall)
+                val methodLabels = s.paymentMethods.map { it.display }.ifEmpty { PaymentMethods }
+                androidx.compose.runtime.LaunchedEffect(methodLabels) {
+                    if (existing == null && method !in methodLabels && methodLabels.isNotEmpty()) method = methodLabels.first()
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PaymentMethods.forEach { m ->
+                    methodLabels.forEach { m ->
                         FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m) })
                     }
                 }

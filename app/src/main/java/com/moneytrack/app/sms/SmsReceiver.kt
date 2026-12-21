@@ -15,6 +15,13 @@ class SmsReceiver : BroadcastReceiver() {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val prefs = Prefs(context)
         if (!prefs.smsEnabled.value) return
+        // Multi-SIM: only process messages from SIMs the user opted to monitor.
+        // monitoredSims == null means "not configured" → monitor all (keeps single-SIM users working).
+        val monitored = prefs.monitoredSims.value
+        if (monitored != null) {
+            val subId = intent.getIntExtra("subscription", -1)
+            if (subId >= 0 && subId.toString() !in monitored) return
+        }
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         val bySender = messages.groupBy { it.displayOriginatingAddress ?: it.originatingAddress ?: "" }
         val pending = goAsync()

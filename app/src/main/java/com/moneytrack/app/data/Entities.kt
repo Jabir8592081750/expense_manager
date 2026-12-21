@@ -76,6 +76,40 @@ val DefaultCategories = listOf(
     Category(name = "Other Income", emoji = "💰", color = 0xFF689F38, type = TxType.INCOME),
 )
 
+enum class PayType { CARD, BANK, CASH, WALLET }
+
+/**
+ * A way the user pays. For cards only the last 4 digits are ever stored, never the full
+ * number. [isCredit] marks a credit card, which is what the Audit tab budgets and tracks.
+ */
+@Entity(tableName = "payment_methods")
+data class PaymentMethod(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+    val type: PayType = PayType.CARD,
+    val last4: String = "",
+    val color: Long = 0xFF1565C0,
+    val isCredit: Boolean = false,
+) {
+    /** The exact string stored on a transaction's paymentMethod, and matched by the audit. */
+    val display: String get() = if (last4.isNotBlank()) "$label ••$last4" else label
+}
+
+/** A monthly spending limit for one payment method (used by the credit-card Audit tab). */
+@Entity(tableName = "card_budgets", indices = [Index(value = ["methodId"], unique = true)])
+data class CardBudget(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val methodId: Long,
+    val monthlyLimit: Double,
+)
+
+val DefaultPaymentMethods = listOf(
+    PaymentMethod(label = "Cash", type = PayType.CASH, color = 0xFF2E7D32),
+    PaymentMethod(label = "Debit card", type = PayType.CARD, color = 0xFF1565C0),
+    PaymentMethod(label = "Bank transfer", type = PayType.BANK, color = 0xFF5D4037),
+    PaymentMethod(label = "Wallet", type = PayType.WALLET, color = 0xFF00838F),
+)
+
 /** A bank SMS detected by the app, waiting for the user to categorize it. */
 @Entity(tableName = "pending_sms", indices = [Index(value = ["smsHash"], unique = true)])
 data class PendingSms(

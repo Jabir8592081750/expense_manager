@@ -26,20 +26,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +61,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.moneytrack.app.data.TxType
 import com.moneytrack.app.ui.MainViewModel
+import com.moneytrack.app.ui.screens.AuditScreen
 import com.moneytrack.app.ui.screens.BudgetsScreen
 import com.moneytrack.app.ui.screens.EditTransactionScreen
 import com.moneytrack.app.ui.screens.HomeScreen
@@ -139,6 +144,7 @@ private val Tabs = listOf(
     Tab("home", "Home", Icons.Default.Home, "Money Tracker"),
     Tab("history", "History", Icons.Default.History, "Transactions"),
     Tab("budgets", "Budgets", Icons.Default.PieChart, "Budgets"),
+    Tab("audit", "Audit", Icons.Default.CreditCard, "Card audit"),
     Tab("savings", "Savings", Icons.Default.Savings, "Savings"),
     Tab("settings", "Settings", Icons.Default.Settings, "Settings"),
 )
@@ -156,6 +162,16 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
     val tab = Tabs.firstOrNull { it.route == route }
     val ctx = LocalContext.current
     var addGoalRequest by remember { mutableStateOf(false) }
+
+    // Multi-SIM: which SIMs to monitor for bank SMS.
+    var sims by remember { mutableStateOf(com.moneytrack.app.sms.Sims.active(ctx)) }
+    var hasPhonePerm by remember { mutableStateOf(com.moneytrack.app.sms.Sims.hasPhoneStatePermission(ctx)) }
+    val monitoredSims by vm.prefs.monitoredSims.collectAsStateWithLifecycle()
+    val phonePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPhonePerm = granted
+        if (granted) sims = com.moneytrack.app.sms.Sims.active(ctx)
+        else Toast.makeText(ctx, "SIM access denied. Can't list SIMs to monitor.", Toast.LENGTH_LONG).show()
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) vm.exportCsv(uri) { ok ->
@@ -186,6 +202,30 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
             if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
             smsPermLauncher.launch(perms.toTypedArray())
         }
+    }
+
+    // In-app update check (once per app open) + prompt
+    val updateRel by vm.updateAvailable.collectAsStateWithLifecycle()
+    val updateInstalling by vm.updateInstalling.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.checkForUpdate() }
+    updateRel?.let { rel ->
+        AlertDialog(
+            onDismissRequest = { if (!updateInstalling) vm.dismissUpdate() },
+            title = { Text("Update available") },
+            text = {
+                Text(
+                    "Version ${rel.versionName} is ready to install." +
+                        if (rel.notes.isNotBlank()) "\n\n${rel.notes.take(300)}" else "",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !updateInstalling,
+                    onClick = { vm.installUpdate { m -> Toast.makeText(ctx, m, Toast.LENGTH_LONG).show() } },
+                ) { Text(if (updateInstalling) "Downloading…" else "Update") }
+            },
+            dismissButton = { TextButton(enabled = !updateInstalling, onClick = { vm.dismissUpdate() }) { Text("Later") } },
+        )
     }
 
     // SMS review popup
@@ -261,6 +301,9 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
             composable("budgets") {
                 BudgetsScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, vm::setBudget, vm::removeBudget)
             }
+            composable("audit") {
+                AuditScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, vm::setCardBudget, vm::removeCardBudget)
+            }
             composable("savings") {
                 SavingsScreen(
                     s, pad, addGoalRequest, { addGoalRequest = false },
@@ -279,6 +322,8 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                             if (!ok) Toast.makeText(ctx, "Can't delete: some transactions use this category", Toast.LENGTH_LONG).show()
                         }
                     },
+                    onSavePaymentMethod = vm::savePaymentMethod,
+                    onDeletePaymentMethod = vm::deletePaymentMethod,
                     onExport = { exportLauncher.launch("money-tracker-${LocalDate.now()}.csv") },
                     onTheme = vm.prefs::setTheme,
                     onSmsToggle = onSmsToggle,
@@ -288,6 +333,11 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                             if (n > 0) vm.openReview()
                         }
                     },
+                    sims = sims,
+                    monitoredSims = monitoredSims,
+                    hasPhonePermission = hasPhonePerm,
+                    onRequestSimAccess = { phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
+                    onToggleSim = { subId, on -> vm.setSimMonitored(subId, on, sims.map { it.subId }) },
                     userEmail = auth.email,
                     biometricAvailable = bioAvailable,
                     biometricEnabled = bioEnabled,
@@ -295,6 +345,11 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onChangePassword = { old, new -> if (auth.checkPassword(old)) { auth.changePassword(new); true } else false },
                     onLock = onLock,
                     onOpenFamily = { nav.navigate("family") },
+                    versionName = vm.currentVersionName(),
+                    onCheckUpdate = {
+                        Toast.makeText(ctx, "Checking for updates…", Toast.LENGTH_SHORT).show()
+                        vm.checkForUpdate { msg -> if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
+                    },
                 )
             }
             composable("family") {

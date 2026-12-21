@@ -6,8 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.moneytrack.app.data.AppDatabase
 import com.moneytrack.app.data.Budget
+import com.moneytrack.app.data.CardBudget
 import com.moneytrack.app.data.Category
 import com.moneytrack.app.data.DefaultCategories
+import com.moneytrack.app.data.DefaultPaymentMethods
+import com.moneytrack.app.data.PaymentMethod
 import com.moneytrack.app.data.PendingSms
 import com.moneytrack.app.data.SharedDeposit
 import com.moneytrack.app.family.AppForeground
@@ -21,6 +24,8 @@ import com.moneytrack.app.family.SyncManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import com.moneytrack.app.sms.SmsTracker
+import com.moneytrack.app.update.AppRelease
+import com.moneytrack.app.update.Updater
 import com.moneytrack.app.data.Prefs
 import com.moneytrack.app.data.SavingsDeposit
 import com.moneytrack.app.data.SavingsGoal
@@ -43,6 +48,13 @@ data class CategoryTotal(val category: Category, val total: Double)
 data class BudgetStatus(val category: Category, val limit: Double, val spent: Double) {
     val fraction: Float get() = if (limit <= 0) 0f else (spent / limit).toFloat()
     val remaining: Double get() = limit - spent
+}
+
+/** One payment method on the Audit tab: its optional monthly limit and spend this period. */
+data class CardAuditStatus(val method: PaymentMethod, val limit: Double?, val spent: Double) {
+    val fraction: Float get() = if (limit == null || limit <= 0) 0f else (spent / limit).toFloat()
+    val over: Boolean get() = limit != null && spent > limit
+    val remaining: Double? get() = limit?.let { it - spent }
 }
 
 data class FamilyDepositView(val memberName: String, val amount: Double, val date: Long, val note: String)
@@ -86,6 +98,8 @@ data class UiState(
     val monthStartDay: Int = 1,
     val categories: List<Category> = emptyList(),
     val categoryMap: Map<Long, Category> = emptyMap(),
+    val paymentMethods: List<PaymentMethod> = emptyList(),
+    val cardAudit: List<CardAuditStatus> = emptyList(),
     val allTransactions: List<Transaction> = emptyList(),
     val periodOffset: Int = 0,
     val period: Period = Period.forOffset(LocalDate.now(), 1, 0),
@@ -120,6 +134,11 @@ private data class DbData(
     val deposits: List<SavingsDeposit>,
 )
 
+private data class CardData(
+    val methods: List<PaymentMethod>,
+    val cardBudgets: List<CardBudget>,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val db = AppDatabase.get(app)
     val prefs = Prefs(app)
@@ -145,6 +164,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (db.categories().count() == 0) db.categories().insertAll(DefaultCategories)
+            if (db.paymentMethods().count() == 0) db.paymentMethods().insertAll(DefaultPaymentMethods)
         }
         // Live family sync: every 10 s while the app is on screen, and right after local changes.
         viewModelScope.launch {
@@ -164,6 +184,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun requestSync() { kick.trySend(Unit) }
 
+    // ---- In-app updates (from the project's public GitHub Releases) ----
+    val updateAvailable = MutableStateFlow<AppRelease?>(null)
+    val updateInstalling = MutableStateFlow(false)
+
+    fun currentVersionName(): String = Updater.currentVersionName(getApplication())
+
+    /** Checks for a newer release. [onDone] gets a human message (used by the manual check). */
+    fun checkForUpdate(onDone: (String?) -> Unit = {}) = viewModelScope.launch {
+        val rel = try {
+            Updater.updateAvailable(getApplication())
+        } catch (e: Exception) {
+            onDone(e.message ?: "Couldn't check for updates"); return@launch
+        }
+        updateAvailable.value = rel
+        onDone(if (rel != null) "Update ${rel.versionName} is available" else "You're on the latest version")
+    }
+
+    fun installUpdate(onError: (String) -> Unit) = viewModelScope.launch {
+        val rel = updateAvailable.value ?: return@launch
+        updateInstalling.value = true
+        val file = try { Updater.download(getApplication(), rel) } catch (e: Exception) { null }
+        updateInstalling.value = false
+        if (file == null) onError("Download failed. Check your connection and try again.")
+        else Updater.install(getApplication(), file)
+    }
+
+    fun dismissUpdate() { updateAvailable.value = null }
+
     private val dbData = combine(
         db.categories().observeAll(),
         db.transactions().observeAll(),
@@ -172,15 +220,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         db.savings().observeDeposits(),
     ) { c, t, b, g, d -> DbData(c, t, b, g, d) }
 
+    private val cardData = combine(
+        db.paymentMethods().observeAll(),
+        db.cardBudgets().observeAll(),
+    ) { m, cb -> CardData(m, cb) }
+
     private data class Settings(val currency: String, val startDay: Int, val sms: Boolean, val theme: String, val offset: Int)
 
     private val settings = combine(prefs.currency, prefs.monthStartDay, prefs.smsEnabled, prefs.theme, periodOffset) { c, d, sms, t, o ->
         Settings(c, d, sms, t, o)
     }
 
-    val state: StateFlow<UiState> = combine(dbData, db.pendingSms().observePending(), settings, familyFlow) { data, pending, st, fam ->
-        withFamily(build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme), fam)
+    val state: StateFlow<UiState> = combine(dbData, cardData, db.pendingSms().observePending(), settings, familyFlow) { data, cards, pending, st, fam ->
+        val base = build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme)
+        withFamily(withCards(base, cards), fam)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState(theme = prefs.theme.value))
+
+    private fun withCards(s: UiState, c: CardData): UiState {
+        val limitByMethod = c.cardBudgets.associate { it.methodId to it.monthlyLimit }
+        val spentByDisplay = s.periodTransactions
+            .filter { it.type == TxType.EXPENSE }
+            .groupBy { it.paymentMethod }
+            .mapValues { e -> e.value.sumOf { it.amount } }
+        val audit = c.methods.map { m ->
+            CardAuditStatus(m, limitByMethod[m.id], spentByDisplay[m.display] ?: 0.0)
+        }.sortedWith(compareByDescending<CardAuditStatus> { it.over }.thenByDescending { it.spent })
+        return s.copy(paymentMethods = c.methods, cardAudit = audit)
+    }
 
     /** SMS review popup: open flag and the SMS to show first (from a notification tap). */
     val reviewOpen = MutableStateFlow(false)
@@ -206,6 +272,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun ignoreAllSms() = io { db.pendingSms().ignoreAll() }
+
+    /**
+     * Turn monitoring of one SIM on or off. [allSubIds] is every active SIM, so that the first
+     * change can be stored as an explicit set (before that, an unset list means "monitor all").
+     */
+    fun setSimMonitored(subId: Int, on: Boolean, allSubIds: List<Int>) {
+        val current = prefs.monitoredSims.value
+        val effective = (current ?: allSubIds.map { it.toString() }.toSet()).toMutableSet()
+        if (on) effective.add(subId.toString()) else effective.remove(subId.toString())
+        prefs.setMonitoredSims(effective)
+    }
 
     fun scanInbox(days: Int, onDone: (Int) -> Unit) = viewModelScope.launch {
         val n = withContext(Dispatchers.IO) { SmsTracker.scanInbox(getApplication(), days) }
@@ -353,6 +430,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         db.budgets().put(Budget(categoryId = categoryId, monthlyLimit = limit))
     }
     fun removeBudget(categoryId: Long) = io { db.budgets().deleteForCategory(categoryId) }
+
+    fun savePaymentMethod(m: PaymentMethod) = io { db.paymentMethods().upsert(m) }
+    fun deletePaymentMethod(m: PaymentMethod) = io {
+        db.cardBudgets().deleteForMethod(m.id)
+        db.paymentMethods().delete(m)
+    }
+    fun setCardBudget(methodId: Long, limit: Double) = io {
+        db.cardBudgets().deleteForMethod(methodId)
+        db.cardBudgets().put(CardBudget(methodId = methodId, monthlyLimit = limit))
+    }
+    fun removeCardBudget(methodId: Long) = io { db.cardBudgets().deleteForMethod(methodId) }
 
     fun saveGoal(g: SavingsGoal) = io { db.savings().upsertGoal(g) }
     fun deleteGoal(g: SavingsGoal) = io {
