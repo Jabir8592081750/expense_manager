@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.widget.Toast
 import android.Manifest
 import android.content.Intent
+import android.provider.Settings
 import android.os.Build
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +20,11 @@ import com.moneytrack.app.ui.screens.LoginScreen
 import com.moneytrack.app.ui.screens.SetupAccountScreen
 import com.moneytrack.app.ui.screens.SmsReviewDialog
 import com.moneytrack.app.ui.screens.TerminalScreen
+import com.moneytrack.app.screen.ScreenShareService
+import com.moneytrack.app.screen.ScreenViewerActivity
+import com.moneytrack.app.screen.IndicatorOverlay
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -216,6 +222,79 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
         }
     }
 
+    // Screen viewing driven from the Terminal ("screen ..." commands)
+    val cmdScope = rememberCoroutineScope()
+    var pendingShareRoom by remember { mutableStateOf<String?>(null) }
+    val projectionManager = remember { ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java) }
+    val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val room = pendingShareRoom; pendingShareRoom = null
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null && room != null) {
+            ScreenShareService.start(ctx, result.resultCode, result.data!!, vm.accountToken, room)
+            Toast.makeText(ctx, "Sharing is on. The badge shows whenever it's being viewed.", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(ctx, "Screen sharing was not enabled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Handles "screen ..." commands typed in the Terminal. Returns false for a normal shell command.
+    val onScreenCommand: (List<String>, (String) -> Unit) -> Boolean = handler@{ args, print ->
+        if (args.firstOrNull() != "screen") return@handler false
+        when (args.getOrNull(1)) {
+            null, "help" -> print(
+                "screen commands (this device is signed in as ${vm.accountStore.email.ifBlank { "?" }}):\n" +
+                    "  screen pair          — show a code so the OTHER phone can pair with this one\n" +
+                    "  screen link <code>   — pair THIS phone to the one that showed the code\n" +
+                    "  screen list          — show paired phones and this device's role\n" +
+                    "  screen share         — start sharing THIS screen (approve the one-time prompt)\n" +
+                    "  screen view          — watch the paired phone's screen\n" +
+                    "  screen stop          — stop sharing this screen\n"
+            )
+            "pair" -> vm.pairStart("This phone") { code, err ->
+                print(if (code != null) "Pairing code: $code\nEnter it on the other phone within 10 minutes with:  screen link $code" else "Error: ${err ?: "could not get a code"}")
+            }
+            "link" -> {
+                val code = args.getOrNull(2)?.filter(Char::isDigit) ?: ""
+                if (code.length != 6) print("Usage: screen link <6-digit code>")
+                else vm.pairClaim(code, "My phone") { ok, err ->
+                    print(if (ok) "Paired. Now run:  screen view" else "Error: ${err ?: "pairing failed"}")
+                }
+            }
+            "list" -> cmdScope.launch {
+                vm.refreshPairs().join()
+                val p = vm.pairs.value
+                print(if (p.isEmpty()) "No paired phones yet. Run 'screen pair' on one and 'screen link <code>' on the other."
+                    else p.joinToString("\n") { "- ${it.peerLabel.ifBlank { "phone" }} : you are the ${if (it.isHost) "VIEWED phone (can share)" else "VIEWER (can watch)"}" })
+            }
+            "share" -> cmdScope.launch {
+                vm.refreshPairs().join()
+                val room = vm.pairs.value.firstOrNull { it.isHost }?.roomId
+                if (room == null) { print("No one is paired to view this phone yet. Run 'screen pair' here and 'screen link <code>' on the other phone first."); return@launch }
+                if (!IndicatorOverlay.canShow(ctx)) {
+                    print("First allow 'Display over other apps' so the viewing badge can show — opening that setting now; then run 'screen share' again.")
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName)))
+                    return@launch
+                }
+                pendingShareRoom = room
+                print("Approve the 'Start recording' prompt once. After that, the other phone can watch any time without asking again.")
+                projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+            }
+            "view" -> cmdScope.launch {
+                vm.refreshPairs().join()
+                val room = vm.pairs.value.firstOrNull { it.isViewer }?.roomId
+                if (room == null) { print("This phone isn't set up to view another yet. Run 'screen link <code>' here using the code from the other phone."); return@launch }
+                print("Opening the other phone's screen…")
+                ctx.startActivity(
+                    Intent(ctx, ScreenViewerActivity::class.java)
+                        .putExtra(ScreenViewerActivity.EXTRA_TOKEN, vm.accountToken)
+                        .putExtra(ScreenViewerActivity.EXTRA_ROOM, room)
+                )
+            }
+            "stop" -> { ScreenShareService.stop(ctx); print("Stopped sharing this screen.") }
+            else -> print("Unknown: screen ${args.getOrNull(1)}. Try 'screen help'.")
+        }
+        true
+    }
+
     // In-app update check (once per app open) + prompt
     val updateRel by vm.updateAvailable.collectAsStateWithLifecycle()
     val updateInstalling by vm.updateInstalling.collectAsStateWithLifecycle()
@@ -367,7 +446,7 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                 )
             }
             composable("terminal") {
-                TerminalScreen(pad)
+                TerminalScreen(pad, onScreenCommand = onScreenCommand)
             }
             composable("family") {
                 FamilyScreen(
