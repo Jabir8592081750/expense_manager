@@ -27,8 +27,9 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.ListItemDefaults
@@ -107,7 +108,8 @@ fun SettingsScreen(
     onChangePassword: (old: String, new: String) -> Boolean,
     onLock: () -> Unit,
     onOpenFamily: () -> Unit,
-    onOpenScreenShare: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onLogout: () -> Unit,
     versionName: String,
     onCheckUpdate: () -> Unit,
 ) {
@@ -135,12 +137,19 @@ fun SettingsScreen(
             }
         }
         item {
-            SectionCard(title = "Screen viewing") {
+            SectionCard(title = "Tools") {
                 ListItem(
-                    headlineContent = { Text("Pair a phone to view its screen") },
-                    supportingContent = { Text("Link two phones with a one-time code. The viewed phone shows a visible badge while watched.") },
-                    leadingContent = { Icon(Icons.Default.ScreenShare, null) },
-                    modifier = Modifier.clickable(onClick = onOpenScreenShare),
+                    headlineContent = { Text("Terminal") },
+                    supportingContent = { Text("Run shell commands on this device (as the app's own user)") },
+                    leadingContent = { Icon(Icons.Default.Terminal, null) },
+                    modifier = Modifier.clickable(onClick = onOpenTerminal),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text("Log out") },
+                    supportingContent = { Text("Sign out of this account and return to the login screen") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
+                    modifier = Modifier.clickable(onClick = onLogout),
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
