@@ -22,6 +22,15 @@ class Prefs(context: Context) {
         _smsEnabled.value = v
     }
 
+    /** Subscription ids (as strings) of the SIMs to monitor. null = not configured yet = monitor all. */
+    private val _monitoredSims = MutableStateFlow(sp.getStringSet(KEY_SIMS, null)?.toSet())
+    val monitoredSims: StateFlow<Set<String>?> = _monitoredSims
+
+    fun setMonitoredSims(ids: Set<String>) {
+        sp.edit().putStringSet(KEY_SIMS, ids).apply()
+        _monitoredSims.value = ids.toSet()
+    }
+
     private val _theme = MutableStateFlow(sp.getString(KEY_THEME, "dark") ?: "dark")
     val theme: StateFlow<String> = _theme
 
@@ -45,6 +54,7 @@ class Prefs(context: Context) {
         const val KEY_CURRENCY = "currency"
         const val KEY_MONTH_START = "month_start"
         const val KEY_SMS = "sms_enabled"
+        const val KEY_SIMS = "monitored_sims"
         const val KEY_THEME = "theme"
     }
 }

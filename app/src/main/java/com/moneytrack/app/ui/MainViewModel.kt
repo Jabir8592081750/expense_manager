@@ -243,6 +243,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ignoreAllSms() = io { db.pendingSms().ignoreAll() }
 
+    /**
+     * Turn monitoring of one SIM on or off. [allSubIds] is every active SIM, so that the first
+     * change can be stored as an explicit set (before that, an unset list means "monitor all").
+     */
+    fun setSimMonitored(subId: Int, on: Boolean, allSubIds: List<Int>) {
+        val current = prefs.monitoredSims.value
+        val effective = (current ?: allSubIds.map { it.toString() }.toSet()).toMutableSet()
+        if (on) effective.add(subId.toString()) else effective.remove(subId.toString())
+        prefs.setMonitoredSims(effective)
+    }
+
     fun scanInbox(days: Int, onDone: (Int) -> Unit) = viewModelScope.launch {
         val n = withContext(Dispatchers.IO) { SmsTracker.scanInbox(getApplication(), days) }
         onDone(n)

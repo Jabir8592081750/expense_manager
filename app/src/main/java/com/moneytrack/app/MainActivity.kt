@@ -160,6 +160,16 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
     val ctx = LocalContext.current
     var addGoalRequest by remember { mutableStateOf(false) }
 
+    // Multi-SIM: which SIMs to monitor for bank SMS.
+    var sims by remember { mutableStateOf(com.moneytrack.app.sms.Sims.active(ctx)) }
+    var hasPhonePerm by remember { mutableStateOf(com.moneytrack.app.sms.Sims.hasPhoneStatePermission(ctx)) }
+    val monitoredSims by vm.prefs.monitoredSims.collectAsStateWithLifecycle()
+    val phonePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPhonePerm = granted
+        if (granted) sims = com.moneytrack.app.sms.Sims.active(ctx)
+        else Toast.makeText(ctx, "SIM access denied. Can't list SIMs to monitor.", Toast.LENGTH_LONG).show()
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) vm.exportCsv(uri) { ok ->
             Toast.makeText(ctx, if (ok) "Exported" else "Export failed", Toast.LENGTH_SHORT).show()
@@ -296,6 +306,11 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                             if (n > 0) vm.openReview()
                         }
                     },
+                    sims = sims,
+                    monitoredSims = monitoredSims,
+                    hasPhonePermission = hasPhonePerm,
+                    onRequestSimAccess = { phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
+                    onToggleSim = { subId, on -> vm.setSimMonitored(subId, on, sims.map { it.subId }) },
                     userEmail = auth.email,
                     biometricAvailable = bioAvailable,
                     biometricEnabled = bioEnabled,

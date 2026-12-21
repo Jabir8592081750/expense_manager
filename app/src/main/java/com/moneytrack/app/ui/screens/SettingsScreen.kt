@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Switch
@@ -58,6 +59,7 @@ import com.moneytrack.app.data.Category
 import com.moneytrack.app.data.PayType
 import com.moneytrack.app.data.PaymentMethod
 import com.moneytrack.app.data.TxType
+import com.moneytrack.app.sms.SimOption
 import com.moneytrack.app.ui.UiState
 import com.moneytrack.app.ui.components.CategoryBadge
 import com.moneytrack.app.ui.components.SectionCard
@@ -92,6 +94,11 @@ fun SettingsScreen(
     onTheme: (String) -> Unit,
     onSmsToggle: (Boolean) -> Unit,
     onScanInbox: () -> Unit,
+    sims: List<SimOption>,
+    monitoredSims: Set<String>?,
+    hasPhonePermission: Boolean,
+    onRequestSimAccess: () -> Unit,
+    onToggleSim: (subId: Int, on: Boolean) -> Unit,
     userEmail: String,
     biometricAvailable: Boolean,
     biometricEnabled: Boolean,
@@ -140,6 +147,32 @@ fun SettingsScreen(
                         modifier = Modifier.clickable(onClick = onScanInbox),
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
+                    if (!hasPhonePermission || sims.isEmpty()) {
+                        ListItem(
+                            headlineContent = { Text("Choose which SIMs to monitor") },
+                            supportingContent = { Text("Allow SIM access so you can exclude your company SIM from tracking") },
+                            leadingContent = { Icon(Icons.Default.SimCard, null) },
+                            modifier = Modifier.clickable(onClick = onRequestSimAccess),
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    } else {
+                        Text(
+                            "SIMs to monitor",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp),
+                        )
+                        sims.forEach { sim ->
+                            val on = monitoredSims == null || sim.subId.toString() in monitoredSims
+                            ListItem(
+                                headlineContent = { Text(sim.label) },
+                                supportingContent = { Text("SIM ${sim.slot + 1}" + if (on) "" else " · not monitored") },
+                                leadingContent = { Icon(Icons.Default.SimCard, null) },
+                                trailingContent = { Switch(checked = on, onCheckedChange = { onToggleSim(sim.subId, it) }) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
+                    }
                 }
             }
         }
