@@ -181,24 +181,30 @@ fun SetupAccountScreen(biometricAvailable: Boolean, onCreate: (name: String, ema
 fun LoginScreen(
     savedEmail: String,
     biometricEnabled: Boolean,
-    onLogin: (email: String, password: String) -> Boolean,
+    onLogin: (email: String, password: String, onResult: (ok: Boolean, error: String?) -> Unit) -> Unit,
     onBiometric: () -> Unit,
 ) {
     var email by rememberSaveable { mutableStateOf(savedEmail) }
     var pw by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var busy by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (biometricEnabled) onBiometric() }
     AuthScaffold("Welcome back", "Sign in to see your money.") {
         OutlinedTextField(
             email, { email = it.trim(); error = null }, label = { Text("Email") }, singleLine = true,
+            enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
             colors = authFieldColors(), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
         )
         PasswordField(pw, { pw = it; error = null }, "Password", ImeAction.Done)
         if (error != null) Text(error!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(4.dp))
-        PrimaryButton("Sign in", enabled = email.isNotBlank() && pw.isNotEmpty()) {
-            if (!onLogin(email, pw)) { error = "Wrong email or password"; pw = "" }
+        PrimaryButton(if (busy) "Signing in…" else "Sign in", enabled = !busy && email.isNotBlank() && pw.isNotEmpty()) {
+            busy = true; error = null
+            onLogin(email, pw) { ok, err ->
+                busy = false
+                if (!ok) { error = err ?: "Wrong email or password"; pw = "" }
+            }
         }
         if (biometricEnabled) {
             OutlinedButton(

@@ -85,18 +85,26 @@ class MainActivity : FragmentActivity() {
             val theme by vm.prefs.theme.collectAsStateWithLifecycle()
             MoneyTheme(theme) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    var hasAccount by remember { mutableStateOf(auth.hasAccount) }
                     val bioAvailable = remember { Biometric.available(this@MainActivity) }
                     when {
-                        !hasAccount -> SetupAccountScreen(bioAvailable) { name, email, pw, bio ->
-                            auth.createAccount(name, email, pw, bio)
-                            hasAccount = true
-                            unlock()
-                        }
                         !unlocked -> LoginScreen(
-                            savedEmail = auth.email,
-                            biometricEnabled = auth.biometricEnabled && bioAvailable,
-                            onLogin = { e, p -> auth.verify(e, p).also { if (it) unlock() } },
+                            savedEmail = if (auth.hasAccount) auth.email else "",
+                            biometricEnabled = auth.hasAccount && auth.biometricEnabled && bioAvailable,
+                            onLogin = { e, p, onResult ->
+                                vm.accountLogin(e, p) { ok, err ->
+                                    if (ok) {
+                                        // Establish local lock credentials so the app can unlock offline next time.
+                                        val name = if (auth.hasAccount) auth.name else e.substringBefore("@")
+                                        auth.createAccount(name, e, p, auth.hasAccount && auth.biometricEnabled)
+                                        unlock(); onResult(true, null)
+                                    } else if (auth.hasAccount && auth.verify(e, p)) {
+                                        // Offline fallback: server unreachable but these credentials worked before.
+                                        unlock(); onResult(true, null)
+                                    } else {
+                                        onResult(false, err)
+                                    }
+                                }
+                            },
                             onBiometric = { Biometric.prompt(this@MainActivity, onSuccess = { unlock() }) },
                         )
                         else -> App(vm, auth, bioAvailable, onLock = { lock() })
@@ -125,7 +133,10 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         AppForeground.visible = false
-        if (!isChangingConfigurations) LockState.backgroundedAt = System.currentTimeMillis()
+        if (!isChangingConfigurations) {
+            LockState.backgroundedAt = System.currentTimeMillis()
+            vm.accountBackup()
+        }
     }
 
     override fun onStart() {
