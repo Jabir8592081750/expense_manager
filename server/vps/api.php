@@ -1,5 +1,5 @@
 <?php
-// Money Tracker account API: login + per-account snapshot (restore/backup).
+// Money Tracker account API: login + per-account snapshot + WebRTC ICE credentials.
 declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -69,6 +69,21 @@ switch ((string)($in['action'] ?? '')) {
                 ON DUPLICATE KEY UPDATE version = version + 1, data = VALUES(data), updated_at = VALUES(updated_at)', [$a['id'], $json, time()]);
         $v = q($db, 'SELECT version FROM mt_snapshots WHERE account_id = ?', [$a['id']])->fetch();
         out(['ok' => true, 'version' => (int)$v['version']]);
+    }
+
+    case 'ice': {
+        // Short-lived coturn credentials (REST API: username = expiry, credential = HMAC-SHA1).
+        auth($db);
+        $secret = (string)($cfg['turn_secret'] ?? '');
+        $host = (string)($cfg['turn_host'] ?? 'srv2263680.hstgr.cloud');
+        if ($secret === '') fail('TURN not configured', 500);
+        $user = (string)(time() + 12 * 3600);
+        $cred = base64_encode(hash_hmac('sha1', $user, $secret, true));
+        out(['ok' => true, 'iceServers' => [
+            ['urls' => "stun:$host:3478"],
+            ['urls' => ["turn:$host:3478?transport=udp", "turn:$host:3478?transport=tcp", "turns:$host:5349?transport=tcp"],
+             'username' => $user, 'credential' => $cred],
+        ]]);
     }
 
     case 'logout': {
