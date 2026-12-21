@@ -54,6 +54,36 @@ interface BudgetDao {
 }
 
 @Dao
+interface PaymentMethodDao {
+    @Query("SELECT * FROM payment_methods ORDER BY isCredit DESC, label")
+    fun observeAll(): Flow<List<PaymentMethod>>
+
+    @Query("SELECT COUNT(*) FROM payment_methods")
+    suspend fun count(): Int
+
+    @Insert
+    suspend fun insertAll(items: List<PaymentMethod>)
+
+    @Upsert
+    suspend fun upsert(item: PaymentMethod): Long
+
+    @Delete
+    suspend fun delete(item: PaymentMethod)
+}
+
+@Dao
+interface CardBudgetDao {
+    @Query("SELECT * FROM card_budgets")
+    fun observeAll(): Flow<List<CardBudget>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(item: CardBudget)
+
+    @Query("DELETE FROM card_budgets WHERE methodId = :methodId")
+    suspend fun deleteForMethod(methodId: Long)
+}
+
+@Dao
 interface SavingsDao {
     @Query("SELECT * FROM goals ORDER BY createdAt")
     fun observeGoals(): Flow<List<SavingsGoal>>

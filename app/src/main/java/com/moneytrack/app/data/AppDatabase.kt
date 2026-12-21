@@ -10,15 +10,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         Category::class, Transaction::class, Budget::class, SavingsGoal::class, SavingsDeposit::class,
-        PendingSms::class, SharedDeposit::class, RemoteSnapshot::class,
+        PendingSms::class, SharedDeposit::class, RemoteSnapshot::class, PaymentMethod::class, CardBudget::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun categories(): CategoryDao
     abstract fun transactions(): TransactionDao
     abstract fun budgets(): BudgetDao
+    abstract fun paymentMethods(): PaymentMethodDao
+    abstract fun cardBudgets(): CardBudgetDao
     abstract fun savings(): SavingsDao
     abstract fun pendingSms(): PendingSmsDao
     abstract fun family(): FamilyDao
@@ -42,9 +44,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS payment_methods (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, label TEXT NOT NULL, type TEXT NOT NULL, " +
+                        "last4 TEXT NOT NULL, color INTEGER NOT NULL, isCredit INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS card_budgets (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, methodId INTEGER NOT NULL, monthlyLimit REAL NOT NULL)",
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_card_budgets_methodId ON card_budgets(methodId)")
+            }
+        }
+
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "money.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build().also { instance = it }
         }
     }

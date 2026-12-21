@@ -121,8 +121,9 @@ fun SmsReviewDialog(
                 }
                 if (type == TxType.EXPENSE) {
                     Text("How did you pay?", style = MaterialTheme.typography.titleSmall)
+                    val methodLabels = s.paymentMethods.map { it.display }.ifEmpty { PaymentMethods }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PaymentMethods.forEach { m ->
+                        methodLabels.forEach { m ->
                             FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m) })
                         }
                     }

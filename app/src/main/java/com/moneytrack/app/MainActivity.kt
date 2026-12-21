@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Savings
@@ -57,6 +58,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.moneytrack.app.data.TxType
 import com.moneytrack.app.ui.MainViewModel
+import com.moneytrack.app.ui.screens.AuditScreen
 import com.moneytrack.app.ui.screens.BudgetsScreen
 import com.moneytrack.app.ui.screens.EditTransactionScreen
 import com.moneytrack.app.ui.screens.HomeScreen
@@ -139,6 +141,7 @@ private val Tabs = listOf(
     Tab("home", "Home", Icons.Default.Home, "Money Tracker"),
     Tab("history", "History", Icons.Default.History, "Transactions"),
     Tab("budgets", "Budgets", Icons.Default.PieChart, "Budgets"),
+    Tab("audit", "Audit", Icons.Default.CreditCard, "Card audit"),
     Tab("savings", "Savings", Icons.Default.Savings, "Savings"),
     Tab("settings", "Settings", Icons.Default.Settings, "Settings"),
 )
@@ -261,6 +264,9 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
             composable("budgets") {
                 BudgetsScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, vm::setBudget, vm::removeBudget)
             }
+            composable("audit") {
+                AuditScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, vm::setCardBudget, vm::removeCardBudget)
+            }
             composable("savings") {
                 SavingsScreen(
                     s, pad, addGoalRequest, { addGoalRequest = false },
@@ -279,6 +285,8 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                             if (!ok) Toast.makeText(ctx, "Can't delete: some transactions use this category", Toast.LENGTH_LONG).show()
                         }
                     },
+                    onSavePaymentMethod = vm::savePaymentMethod,
+                    onDeletePaymentMethod = vm::deletePaymentMethod,
                     onExport = { exportLauncher.launch("money-tracker-${LocalDate.now()}.csv") },
                     onTheme = vm.prefs::setTheme,
                     onSmsToggle = onSmsToggle,
