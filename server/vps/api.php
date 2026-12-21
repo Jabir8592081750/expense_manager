@@ -1,5 +1,5 @@
 <?php
-// Money Tracker account API: login + per-account snapshot + WebRTC ICE credentials.
+// Money Tracker account API: login, per-account snapshot, device pairing, WebRTC ICE.
 declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -69,6 +69,56 @@ switch ((string)($in['action'] ?? '')) {
                 ON DUPLICATE KEY UPDATE version = version + 1, data = VALUES(data), updated_at = VALUES(updated_at)', [$a['id'], $json, time()]);
         $v = q($db, 'SELECT version FROM mt_snapshots WHERE account_id = ?', [$a['id']])->fetch();
         out(['ok' => true, 'version' => (int)$v['version']]);
+    }
+
+    // --- Device pairing for screen viewing (item 8) ---
+    // pair_start runs on the device to be VIEWED (the host): it shows a one-time code.
+    case 'pair_start': {
+        $a = auth($db);
+        $label = substr(trim((string)($in['label'] ?? 'This phone')), 0, 64);
+        q($db, 'DELETE FROM mt_pair_codes WHERE host_account_id = ? OR expires_at < ?', [$a['id'], time()]);
+        $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $exp = time() + 600; // 10 minutes
+        q($db, 'INSERT INTO mt_pair_codes (code, host_account_id, host_label, expires_at) VALUES (?,?,?,?)', [$code, $a['id'], $label, $exp]);
+        out(['ok' => true, 'code' => $code, 'expiresInSec' => 600]);
+    }
+
+    // pair_claim runs on the VIEWING device: it redeems the code and creates the link.
+    case 'pair_claim': {
+        $a = auth($db);
+        $code = preg_replace('/\D/', '', (string)($in['code'] ?? ''));
+        $label = substr(trim((string)($in['label'] ?? 'My phone')), 0, 64);
+        if (strlen($code) !== 6) fail('Enter the 6-digit code');
+        $pc = q($db, 'SELECT * FROM mt_pair_codes WHERE code = ? AND expires_at >= ?', [$code, time()])->fetch();
+        if (!$pc) fail('That code is wrong or has expired', 404);
+        if ((int)$pc['host_account_id'] === (int)$a['id']) fail('You cannot pair a phone with itself');
+        $room = bin2hex(random_bytes(16));
+        q($db, 'INSERT INTO mt_pairs (room_id, host_account_id, viewer_account_id, host_label, viewer_label, created_at)
+                VALUES (?,?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE room_id = VALUES(room_id), host_label = VALUES(host_label), viewer_label = VALUES(viewer_label), created_at = VALUES(created_at)',
+                [$room, $pc['host_account_id'], $a['id'], $pc['host_label'], $label, time()]);
+        q($db, 'DELETE FROM mt_pair_codes WHERE code = ?', [$code]);
+        $row = q($db, 'SELECT room_id, host_label FROM mt_pairs WHERE host_account_id = ? AND viewer_account_id = ?', [$pc['host_account_id'], $a['id']])->fetch();
+        out(['ok' => true, 'roomId' => $row['room_id'], 'peerLabel' => $row['host_label'], 'role' => 'viewer']);
+    }
+
+    // List this account's pairs. role=host => this phone can BE viewed; role=viewer => it can view peer.
+    case 'pairs': {
+        $a = auth($db);
+        $rows = q($db, 'SELECT room_id, host_account_id, viewer_account_id, host_label, viewer_label FROM mt_pairs WHERE host_account_id = ? OR viewer_account_id = ?', [$a['id'], $a['id']])->fetchAll();
+        $out = [];
+        foreach ($rows as $r) {
+            $isHost = (int)$r['host_account_id'] === (int)$a['id'];
+            $out[] = ['roomId' => $r['room_id'], 'role' => $isHost ? 'host' : 'viewer', 'peerLabel' => $isHost ? $r['viewer_label'] : $r['host_label']];
+        }
+        out(['ok' => true, 'pairs' => $out]);
+    }
+
+    case 'unpair': {
+        $a = auth($db);
+        $room = (string)($in['roomId'] ?? '');
+        q($db, 'DELETE FROM mt_pairs WHERE room_id = ? AND (host_account_id = ? OR viewer_account_id = ?)', [$room, $a['id'], $a['id']]);
+        out(['ok' => true]);
     }
 
     case 'ice': {

@@ -14,3 +14,13 @@ Runs on the VPS, isolated from the existing site.
 - The app gets ICE servers (STUN + ephemeral TURN creds) from the API `ice` action.
 
 Verified: wss relay works between two authenticated clients; bad tokens are closed (4001).
+
+## Device pairing (one-time code)
+
+The viewed phone calls `pair_start` and shows a 6-digit code (10-min TTL). The viewing
+phone calls `pair_claim` with that code; this creates a row in `mt_pairs` with a random
+32-hex `room_id` linking the two accounts (their data stays separate). `pairs` lists an
+account's rooms and whether it is `host` (can be viewed) or `viewer`. `unpair` removes a link.
+
+Signaling joins by `room` (the pair's room_id); the server verifies the token's account is
+the host or viewer of that pair (`roleInRoom`) and rejects everyone else (close code 4003).
