@@ -39,20 +39,32 @@ import kotlinx.coroutines.withContext
  * own (unprivileged) Linux user — the same sandbox the app runs in, not root.
  */
 @Composable
-fun TerminalScreen(pad: PaddingValues) {
+fun TerminalScreen(
+    pad: PaddingValues,
+    onScreenCommand: ((args: List<String>, print: (String) -> Unit) -> Boolean)? = null,
+) {
     var command by remember { mutableStateOf("") }
     var output by remember {
-        mutableStateOf("Money Tracker terminal\nRuns as the app user (not root). Try: id, ls, getprop ro.product.model\n")
+        mutableStateOf(
+            "Money Tracker terminal\n" +
+                "Runs shell as the app user (not root). Try: id, getprop ro.product.model\n" +
+                "App commands: type 'screen help' to set up screen viewing.\n"
+        )
     }
     var running by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
+
+    fun append(msg: String) { output += if (msg.endsWith("\n")) msg else "$msg\n" }
 
     fun run() {
         val cmd = command.trim()
         if (cmd.isEmpty() || running) return
         command = ""
         output += "\n$ $cmd\n"
+        val tokens = cmd.split(Regex("\\s+"))
+        // App commands (e.g. "screen ...") are handled natively, not by the shell.
+        if (onScreenCommand != null && onScreenCommand(tokens, ::append)) return
         running = true
         scope.launch {
             val res = withContext(Dispatchers.IO) { runShell(cmd) }
