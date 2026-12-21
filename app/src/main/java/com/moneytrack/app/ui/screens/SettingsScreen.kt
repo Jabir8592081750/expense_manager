@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.ListItemDefaults
@@ -106,6 +107,7 @@ fun SettingsScreen(
     onChangePassword: (old: String, new: String) -> Boolean,
     onLock: () -> Unit,
     onOpenFamily: () -> Unit,
+    onOpenScreenShare: () -> Unit,
     versionName: String,
     onCheckUpdate: () -> Unit,
 ) {
@@ -128,6 +130,17 @@ fun SettingsScreen(
                     },
                     leadingContent = { Icon(Icons.Default.Groups, null) },
                     modifier = Modifier.clickable(onClick = onOpenFamily),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+        item {
+            SectionCard(title = "Screen viewing") {
+                ListItem(
+                    headlineContent = { Text("Pair a phone to view its screen") },
+                    supportingContent = { Text("Link two phones with a one-time code. The viewed phone shows a visible badge while watched.") },
+                    leadingContent = { Icon(Icons.Default.ScreenShare, null) },
+                    modifier = Modifier.clickable(onClick = onOpenScreenShare),
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }

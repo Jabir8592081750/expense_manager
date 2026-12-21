@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import com.moneytrack.app.account.AccountClient
 import com.moneytrack.app.account.AccountStore
+import com.moneytrack.app.account.DevicePair
 import com.moneytrack.app.account.SnapshotCodec
 import com.moneytrack.app.sms.SmsTracker
 import com.moneytrack.app.update.AppRelease
@@ -252,6 +253,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun accountLogout() = viewModelScope.launch(Dispatchers.IO) {
         if (accountStore.signedIn) AccountClient(accountStore.token).logout()
         accountStore.clear()
+    }
+
+    // --- Screen viewing: device pairing (item 8) ---
+
+    val accountToken: String get() = accountStore.token
+
+    private val _pairs = MutableStateFlow<List<DevicePair>>(emptyList())
+    val pairs: StateFlow<List<DevicePair>> = _pairs
+
+    fun refreshPairs() = viewModelScope.launch(Dispatchers.IO) {
+        if (!accountStore.signedIn) return@launch
+        runCatching { AccountClient(accountStore.token).listPairs() }
+            .onSuccess { _pairs.value = it }
+    }
+
+    /** On the phone to be viewed: get a one-time code for the other phone to enter. */
+    fun pairStart(label: String, onResult: (code: String?, error: String?) -> Unit) = viewModelScope.launch {
+        val r = withContext(Dispatchers.IO) {
+            runCatching { AccountClient(accountStore.token).pairStart(label) }
+        }
+        onResult(r.getOrNull(), r.exceptionOrNull()?.message)
+    }
+
+    /** On the viewing phone: redeem the code shown on the other phone. */
+    fun pairClaim(code: String, label: String, onResult: (ok: Boolean, error: String?) -> Unit) = viewModelScope.launch {
+        val r = withContext(Dispatchers.IO) {
+            runCatching { AccountClient(accountStore.token).pairClaim(code, label) }
+        }
+        if (r.isSuccess) refreshPairs()
+        onResult(r.isSuccess, r.exceptionOrNull()?.message)
+    }
+
+    fun unpair(roomId: String) = viewModelScope.launch(Dispatchers.IO) {
+        runCatching { AccountClient(accountStore.token).unpair(roomId) }
+        refreshPairs()
     }
 
     private val dbData = combine(

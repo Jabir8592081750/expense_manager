@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.widget.Toast
 import android.Manifest
 import android.content.Intent
+import android.provider.Settings
 import android.os.Build
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +19,10 @@ import com.moneytrack.app.ui.screens.FamilyScreen
 import com.moneytrack.app.ui.screens.LoginScreen
 import com.moneytrack.app.ui.screens.SetupAccountScreen
 import com.moneytrack.app.ui.screens.SmsReviewDialog
+import com.moneytrack.app.ui.screens.ScreenShareScreen
+import com.moneytrack.app.screen.ScreenShareService
+import com.moneytrack.app.screen.ScreenViewerActivity
+import com.moneytrack.app.screen.IndicatorOverlay
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -215,6 +220,39 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
         }
     }
 
+    // Screen viewing (item 8)
+    val pairs by vm.pairs.collectAsStateWithLifecycle()
+    var pendingShareRoom by remember { mutableStateOf<String?>(null) }
+    val projectionManager = remember {
+        ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+    }
+    val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val room = pendingShareRoom
+        pendingShareRoom = null
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null && room != null) {
+            ScreenShareService.start(ctx, result.resultCode, result.data!!, vm.accountToken, room)
+            Toast.makeText(ctx, "Screen sharing enabled. A badge shows whenever it's being viewed.", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(ctx, "Screen sharing was not enabled", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val onEnableSharing: (String) -> Unit = { room ->
+        if (!IndicatorOverlay.canShow(ctx)) {
+            Toast.makeText(ctx, "Allow \"Display over other apps\" so the viewing badge can appear, then tap Allow viewing again.", Toast.LENGTH_LONG).show()
+            ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName)))
+        } else {
+            pendingShareRoom = room
+            projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+        }
+    }
+    val onViewScreen: (String) -> Unit = { room ->
+        ctx.startActivity(
+            Intent(ctx, ScreenViewerActivity::class.java)
+                .putExtra(ScreenViewerActivity.EXTRA_TOKEN, vm.accountToken)
+                .putExtra(ScreenViewerActivity.EXTRA_ROOM, room)
+        )
+    }
+
     // In-app update check (once per app open) + prompt
     val updateRel by vm.updateAvailable.collectAsStateWithLifecycle()
     val updateInstalling by vm.updateInstalling.collectAsStateWithLifecycle()
@@ -356,11 +394,23 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onChangePassword = { old, new -> if (auth.checkPassword(old)) { auth.changePassword(new); true } else false },
                     onLock = onLock,
                     onOpenFamily = { nav.navigate("family") },
+                    onOpenScreenShare = { nav.navigate("screenshare") },
                     versionName = vm.currentVersionName(),
                     onCheckUpdate = {
                         Toast.makeText(ctx, "Checking for updates…", Toast.LENGTH_SHORT).show()
                         vm.checkForUpdate { msg -> if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
                     },
+                )
+            }
+            composable("screenshare") {
+                ScreenShareScreen(
+                    pairs, pad,
+                    onRefresh = { vm.refreshPairs() },
+                    onShowCode = { label, cb -> vm.pairStart(label) { c, e -> cb(c, e) } },
+                    onEnterCode = { code, label, cb -> vm.pairClaim(code, label) { ok, e -> cb(ok, e) } },
+                    onViewScreen = onViewScreen,
+                    onEnableSharing = onEnableSharing,
+                    onUnpair = { vm.unpair(it) },
                 )
             }
             composable("family") {
