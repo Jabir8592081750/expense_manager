@@ -23,6 +23,9 @@ import com.moneytrack.app.family.RemoteTx
 import com.moneytrack.app.family.SyncManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
+import com.moneytrack.app.account.AccountClient
+import com.moneytrack.app.account.AccountStore
+import com.moneytrack.app.account.SnapshotCodec
 import com.moneytrack.app.sms.SmsTracker
 import com.moneytrack.app.update.AppRelease
 import com.moneytrack.app.update.Updater
@@ -211,6 +214,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissUpdate() { updateAvailable.value = null }
+
+    // ---- Account login + restore/backup (items 1 & 2) ----
+    val accountStore = AccountStore(getApplication())
+
+    /**
+     * Signs in against the backend. On success: stores the token, then either restores this
+     * account's history (if the server has a snapshot and the device has no transactions yet)
+     * or backs up the local data. Reports (ok, errorMessage).
+     */
+    fun accountLogin(email: String, password: String, onResult: (ok: Boolean, error: String?) -> Unit) = viewModelScope.launch {
+        val outcome = withContext(Dispatchers.IO) {
+            try {
+                val login = AccountClient().login(email.trim().lowercase(), password)
+                accountStore.save(login.token, login.email)
+                val authed = AccountClient(login.token)
+                val localEmpty = db.snapshotSource().transactions().isEmpty()
+                if (login.hasSnapshot && localEmpty) {
+                    authed.pull()?.let { SnapshotCodec.restore(db, it) }
+                } else {
+                    authed.push(SnapshotCodec.export(db))
+                }
+                null
+            } catch (e: Exception) {
+                e.message ?: "Sign in failed"
+            }
+        }
+        onResult(outcome == null, outcome)
+    }
+
+    /** Pushes the current local data to the account (no-op when signed out). */
+    fun accountBackup() = viewModelScope.launch(Dispatchers.IO) {
+        if (!accountStore.signedIn) return@launch
+        runCatching { AccountClient(accountStore.token).push(SnapshotCodec.export(db)) }
+    }
+
+    fun accountLogout() = viewModelScope.launch(Dispatchers.IO) {
+        if (accountStore.signedIn) AccountClient(accountStore.token).logout()
+        accountStore.clear()
+    }
 
     private val dbData = combine(
         db.categories().observeAll(),

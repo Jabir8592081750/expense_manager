@@ -168,4 +168,30 @@ interface SnapshotSourceDao {
 
     @Query("SELECT * FROM deposits")
     suspend fun deposits(): List<SavingsDeposit>
+
+    @Query("SELECT * FROM budgets")
+    suspend fun budgets(): List<Budget>
+
+    @Query("SELECT * FROM payment_methods")
+    suspend fun paymentMethods(): List<PaymentMethod>
+
+    @Query("SELECT * FROM card_budgets")
+    suspend fun cardBudgets(): List<CardBudget>
+
+    // ---- Restore: replace all local data with a pulled snapshot (run in a transaction) ----
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putCategories(items: List<Category>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putTransactions(items: List<Transaction>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putBudgets(items: List<Budget>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putPaymentMethods(items: List<PaymentMethod>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putCardBudgets(items: List<CardBudget>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putGoals(items: List<SavingsGoal>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putDeposits(items: List<SavingsDeposit>)
+
+    @Query("DELETE FROM transactions") suspend fun clearTransactions()
+    @Query("DELETE FROM categories") suspend fun clearCategories()
+    @Query("DELETE FROM budgets") suspend fun clearBudgets()
+    @Query("DELETE FROM payment_methods") suspend fun clearPaymentMethods()
+    @Query("DELETE FROM card_budgets") suspend fun clearCardBudgets()
+    @Query("DELETE FROM goals") suspend fun clearGoals()
+    @Query("DELETE FROM deposits") suspend fun clearDeposits()
 }

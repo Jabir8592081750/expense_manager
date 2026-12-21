@@ -47,7 +47,8 @@ object Updater {
             if (a.optString("name").endsWith(".apk", ignoreCase = true)) { apkUrl = a.optString("browser_download_url"); break }
         }
         if (apkUrl.isBlank()) return@withContext null
-        AppRelease(code, tag.removePrefix("v"), apkUrl, o.optString("body").trim())
+        val notes = if (o.isNull("body")) "" else o.optString("body").trim().let { if (it == "null") "" else it }
+        AppRelease(code, tag.removePrefix("v"), apkUrl, notes)
     }
 
     /** Returns a newer release than the installed one, or null if already up to date. */
