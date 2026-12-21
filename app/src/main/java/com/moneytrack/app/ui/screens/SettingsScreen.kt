@@ -106,6 +106,8 @@ fun SettingsScreen(
     onChangePassword: (old: String, new: String) -> Boolean,
     onLock: () -> Unit,
     onOpenFamily: () -> Unit,
+    versionName: String,
+    onCheckUpdate: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
@@ -288,6 +290,17 @@ fun SettingsScreen(
                 Spacer(Modifier.width(12.dp))
                 Text(c.name, Modifier.weight(1f))
                 Text(if (c.type == TxType.INCOME) "Income" else "Expense", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        item {
+            SectionCard(title = "App updates") {
+                ListItem(
+                    headlineContent = { Text("Check for updates") },
+                    supportingContent = { Text("Version $versionName · installs the latest build from GitHub") },
+                    leadingContent = { Icon(Icons.Default.Refresh, null) },
+                    modifier = Modifier.clickable(onClick = onCheckUpdate),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
         }
         item {

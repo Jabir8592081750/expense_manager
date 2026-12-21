@@ -24,6 +24,8 @@ import com.moneytrack.app.family.SyncManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import com.moneytrack.app.sms.SmsTracker
+import com.moneytrack.app.update.AppRelease
+import com.moneytrack.app.update.Updater
 import com.moneytrack.app.data.Prefs
 import com.moneytrack.app.data.SavingsDeposit
 import com.moneytrack.app.data.SavingsGoal
@@ -181,6 +183,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun requestSync() { kick.trySend(Unit) }
+
+    // ---- In-app updates (from the project's public GitHub Releases) ----
+    val updateAvailable = MutableStateFlow<AppRelease?>(null)
+    val updateInstalling = MutableStateFlow(false)
+
+    fun currentVersionName(): String = Updater.currentVersionName(getApplication())
+
+    /** Checks for a newer release. [onDone] gets a human message (used by the manual check). */
+    fun checkForUpdate(onDone: (String?) -> Unit = {}) = viewModelScope.launch {
+        val rel = try {
+            Updater.updateAvailable(getApplication())
+        } catch (e: Exception) {
+            onDone(e.message ?: "Couldn't check for updates"); return@launch
+        }
+        updateAvailable.value = rel
+        onDone(if (rel != null) "Update ${rel.versionName} is available" else "You're on the latest version")
+    }
+
+    fun installUpdate(onError: (String) -> Unit) = viewModelScope.launch {
+        val rel = updateAvailable.value ?: return@launch
+        updateInstalling.value = true
+        val file = try { Updater.download(getApplication(), rel) } catch (e: Exception) { null }
+        updateInstalling.value = false
+        if (file == null) onError("Download failed. Check your connection and try again.")
+        else Updater.install(getApplication(), file)
+    }
+
+    fun dismissUpdate() { updateAvailable.value = null }
 
     private val dbData = combine(
         db.categories().observeAll(),

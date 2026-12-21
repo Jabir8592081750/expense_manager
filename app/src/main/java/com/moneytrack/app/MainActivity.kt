@@ -33,14 +33,17 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -201,6 +204,30 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
         }
     }
 
+    // In-app update check (once per app open) + prompt
+    val updateRel by vm.updateAvailable.collectAsStateWithLifecycle()
+    val updateInstalling by vm.updateInstalling.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.checkForUpdate() }
+    updateRel?.let { rel ->
+        AlertDialog(
+            onDismissRequest = { if (!updateInstalling) vm.dismissUpdate() },
+            title = { Text("Update available") },
+            text = {
+                Text(
+                    "Version ${rel.versionName} is ready to install." +
+                        if (rel.notes.isNotBlank()) "\n\n${rel.notes.take(300)}" else "",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !updateInstalling,
+                    onClick = { vm.installUpdate { m -> Toast.makeText(ctx, m, Toast.LENGTH_LONG).show() } },
+                ) { Text(if (updateInstalling) "Downloading…" else "Update") }
+            },
+            dismissButton = { TextButton(enabled = !updateInstalling, onClick = { vm.dismissUpdate() }) { Text("Later") } },
+        )
+    }
+
     // SMS review popup
     if (reviewOpen) {
         val list = s.pendingSms
@@ -318,6 +345,11 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onChangePassword = { old, new -> if (auth.checkPassword(old)) { auth.changePassword(new); true } else false },
                     onLock = onLock,
                     onOpenFamily = { nav.navigate("family") },
+                    versionName = vm.currentVersionName(),
+                    onCheckUpdate = {
+                        Toast.makeText(ctx, "Checking for updates…", Toast.LENGTH_SHORT).show()
+                        vm.checkForUpdate { msg -> if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
+                    },
                 )
             }
             composable("family") {
