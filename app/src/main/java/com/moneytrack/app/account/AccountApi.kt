@@ -1,6 +1,7 @@
 package com.moneytrack.app.account
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -14,6 +15,15 @@ object AccountApi {
 class AccountException(message: String, val code: Int = 0) : IOException(message)
 
 data class LoginResult(val token: String, val email: String, val hasSnapshot: Boolean, val version: Int)
+
+/** A paired device. role "host" = this phone can be viewed; "viewer" = this phone can view the peer. */
+data class DevicePair(val roomId: String, val role: String, val peerLabel: String) {
+    val isHost get() = role == "host"
+    val isViewer get() = role == "viewer"
+}
+
+/** One ICE server entry for WebRTC (STUN or TURN). */
+data class IceServer(val urls: List<String>, val username: String?, val credential: String?)
 
 /** Blocking HTTP client; call from Dispatchers.IO. */
 class AccountClient(private val token: String = "") {
@@ -40,6 +50,41 @@ class AccountClient(private val token: String = "") {
     }
 
     fun logout() = runCatching { call("logout") }
+
+    // --- Device pairing for screen viewing (item 8) ---
+
+    /** On the phone to be viewed: returns a 6-digit code the viewer enters. */
+    fun pairStart(label: String): String =
+        call("pair_start", JSONObject().put("label", label)).optString("code")
+
+    /** On the viewing phone: redeem the code, returns the new pair. */
+    fun pairClaim(code: String, label: String): DevicePair {
+        val r = call("pair_claim", JSONObject().put("code", code).put("label", label))
+        return DevicePair(r.optString("roomId"), r.optString("role", "viewer"), r.optString("peerLabel"))
+    }
+
+    fun listPairs(): List<DevicePair> {
+        val arr = call("pairs").optJSONArray("pairs") ?: JSONArray()
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            DevicePair(o.optString("roomId"), o.optString("role"), o.optString("peerLabel"))
+        }
+    }
+
+    fun unpair(roomId: String) = runCatching { call("unpair", JSONObject().put("roomId", roomId)) }
+
+    /** Fresh ICE servers (STUN + time-limited TURN credentials) for a WebRTC session. */
+    fun iceServers(): List<IceServer> {
+        val arr = call("ice").optJSONArray("iceServers") ?: JSONArray()
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val urls = when (val u = o.opt("urls")) {
+                is JSONArray -> (0 until u.length()).map { i -> u.getString(i) }
+                else -> listOf(u.toString())
+            }
+            IceServer(urls, o.optString("username").ifEmpty { null }, o.optString("credential").ifEmpty { null })
+        }
+    }
 
     private fun call(action: String, body: JSONObject = JSONObject()): JSONObject {
         body.put("action", action)
