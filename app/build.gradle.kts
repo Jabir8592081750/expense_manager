@@ -44,6 +44,13 @@ android {
             val rel = signingConfigs.getByName("release")
             signingConfig = if (rel.storeFile != null) rel else signingConfigs.getByName("debug")
         }
+        debug {
+            // Use the stable release key for local/debug builds too, when it's available,
+            // so dev builds share one signing identity with CI releases and never conflict
+            // with an installed release. Falls back to the default debug key otherwise.
+            val rel = signingConfigs.getByName("release")
+            if (rel.storeFile != null) signingConfig = rel
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
