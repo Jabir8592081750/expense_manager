@@ -12,6 +12,11 @@ import com.moneytrack.app.data.DefaultCategories
 import com.moneytrack.app.data.DefaultPaymentMethods
 import com.moneytrack.app.data.PaymentMethod
 import com.moneytrack.app.data.PendingSms
+import com.moneytrack.app.data.RecurringPayment
+import com.moneytrack.app.data.RecurringRun
+import com.moneytrack.app.data.SAVINGS_CATEGORY
+import com.moneytrack.app.data.SUBSCRIPTIONS_CATEGORY
+import com.moneytrack.app.recurring.RecurringEngine
 import com.moneytrack.app.data.SharedDeposit
 import com.moneytrack.app.family.AppForeground
 import com.moneytrack.app.family.FamilyJson
@@ -124,6 +129,8 @@ data class UiState(
     val familyPots: List<RemotePotStatus> = emptyList(),
     val familyPeriod: List<MemberPeriod> = emptyList(),
     val familyTransactions: List<Pair<String, RemoteTx>> = emptyList(),
+    val recurring: List<RecurringPayment> = emptyList(),
+    val recurringRuns: List<RecurringRun> = emptyList(),
 ) {
     val balance: Double get() = income - expense
     val expenseCategories: List<Category> get() = categories.filter { it.type == TxType.EXPENSE }
@@ -169,6 +176,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             if (db.categories().count() == 0) db.categories().insertAll(DefaultCategories)
             if (db.paymentMethods().count() == 0) db.paymentMethods().insertAll(DefaultPaymentMethods)
+            // Categories added in later versions.
+            listOf(SAVINGS_CATEGORY, SUBSCRIPTIONS_CATEGORY).forEach { n ->
+                if (db.ledger().categoryByName(n, TxType.EXPENSE.name) == null) {
+                    DefaultCategories.firstOrNull { it.name == n }?.let { db.ledger().insertCategory(it) }
+                }
+            }
+            RecurringEngine.run(getApplication())
         }
         // Live family sync: every 10 s while the app is on screen, and right after local changes.
         viewModelScope.launch {
@@ -309,9 +323,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Settings(c, d, sms, t, o)
     }
 
-    val state: StateFlow<UiState> = combine(dbData, cardData, db.pendingSms().observePending(), settings, familyFlow) { data, cards, pending, st, fam ->
+    private val baseState = combine(dbData, cardData, db.pendingSms().observePending(), settings, familyFlow) { data, cards, pending, st, fam ->
         val base = build(data, st.currency, st.startDay, st.offset).copy(pendingSms = pending, smsEnabled = st.sms, theme = st.theme)
         withFamily(withCards(base, cards), fam)
+    }
+
+    val state: StateFlow<UiState> = combine(baseState, db.recurring().observeAll(), db.recurring().observeRuns()) { base, rec, runs ->
+        base.copy(recurring = rec, recurringRuns = runs)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState(theme = prefs.theme.value))
 
     private fun withCards(s: UiState, c: CardData): UiState {
@@ -337,7 +355,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun closeReview() { reviewOpen.value = false; reviewPreferredId.value = null }
 
     fun saveFromSms(sms: PendingSms, t: Transaction) = io {
-        db.transactions().upsert(t)
+        val id = db.ledger().putTransaction(t)
+        offerUndo("Saved ${t.amount.fmt()} from SMS") {
+            db.ledger().deleteTransaction(id)
+            db.pendingSms().setStatus(sms.id, PendingSms.STATUS_PENDING)
+        }
         db.pendingSms().setStatus(sms.id, PendingSms.STATUS_DONE)
         SmsTracker.cancel(getApplication(), sms.id)
         if (reviewPreferredId.value == sms.id) reviewPreferredId.value = null
@@ -485,8 +507,114 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun io(block: suspend () -> Unit) = viewModelScope.launch(Dispatchers.IO) { block(); requestSync() }
 
-    fun saveTransaction(t: Transaction) = io { db.transactions().upsert(t) }
-    fun deleteTransaction(t: Transaction) = io { db.transactions().delete(t) }
+    /**
+     * Saves a transaction. When [savingsGoalId] is set (expense filed under "Savings"),
+     * the amount is also deposited into that pot, and the two stay linked.
+     */
+    fun saveTransaction(t: Transaction, savingsGoalId: Long? = null) = io {
+        val led = db.ledger()
+        val old = if (t.id != 0L) led.transaction(t.id) else null
+        val oldDeposit = old?.linkedDepositId?.let { led.deposit(it) }
+        oldDeposit?.let { led.deleteDeposit(it.id) }
+        var linked: Long? = null
+        if (savingsGoalId != null && t.type == TxType.EXPENSE) {
+            linked = led.putDeposit(
+                SavingsDeposit(goalId = savingsGoalId, amount = t.amount, date = t.date, note = t.note.ifBlank { "From expense" }),
+            )
+        }
+        val id = led.putTransaction(t.copy(linkedDepositId = linked))
+        val goalName = savingsGoalId?.let { gid -> state.value.goals.firstOrNull { it.goal.id == gid }?.goal?.name }
+        val label = when {
+            old == null && goalName != null -> "Added ${t.amount.fmt()} to $goalName"
+            old == null -> "Saved ${t.amount.fmt()}"
+            else -> "Updated ${t.amount.fmt()}"
+        }
+        offerUndo(label) {
+            linked?.let { led.deleteDeposit(it) }
+            if (old == null) led.deleteTransaction(id)
+            else {
+                oldDeposit?.let { led.putDeposit(it) }
+                led.putTransaction(old)
+            }
+        }
+    }
+
+    fun deleteTransaction(t: Transaction) = io {
+        val led = db.ledger()
+        val current = led.transaction(t.id) ?: t
+        val dep = current.linkedDepositId?.let { led.deposit(it) }
+        dep?.let { led.deleteDeposit(it.id) }
+        led.deleteTransaction(current.id)
+        val run = db.recurring().runForTransaction(current.id)
+        run?.let { db.recurring().setRunUndone(it.id, true) }
+        offerUndo("Deleted ${current.amount.fmt()}") {
+            dep?.let { led.putDeposit(it) }
+            led.putTransaction(current)
+            run?.let { db.recurring().setRunUndone(it.id, false) }
+        }
+    }
+
+    // ---- Undo (any payment) ----
+    data class UndoAction(val id: Long, val label: String, val revert: suspend () -> Unit)
+    private val _undo = MutableStateFlow<UndoAction?>(null)
+    val undo: StateFlow<UndoAction?> = _undo
+
+    private fun offerUndo(label: String, revert: suspend () -> Unit) {
+        _undo.value = UndoAction(System.nanoTime(), label, revert)
+    }
+    fun performUndo(a: UndoAction) {
+        if (_undo.value?.id == a.id) _undo.value = null
+        viewModelScope.launch(Dispatchers.IO) { a.revert(); requestSync() }
+    }
+    fun dismissUndo(a: UndoAction) { if (_undo.value?.id == a.id) _undo.value = null }
+
+    private fun Double.fmt() = com.moneytrack.app.util.formatMoney(this, state.value.currency)
+
+    // ---- Subscriptions and scheduled payments ----
+    fun saveRecurring(r: RecurringPayment) = io {
+        val today = LocalDate.now()
+        val fixed = if (r.active && r.nextDate < today.toEpochDay()) RecurringEngine.rollForward(r, today) else r
+        val old = if (r.id != 0L) db.recurring().get(r.id) else null
+        val keepReminder = old != null && old.nextDate == fixed.nextDate
+        val id = db.recurring().upsert(fixed.copy(remindedFor = if (keepReminder) old!!.remindedFor else 0))
+        RecurringEngine.run(getApplication())
+        offerUndo(if (old == null) "Added ${r.name}" else "Updated ${r.name}") {
+            if (old == null) db.recurring().get(if (r.id != 0L) r.id else id)?.let { db.recurring().delete(it) }
+            else db.recurring().upsert(old)
+        }
+    }
+
+    fun setRecurringActive(r: RecurringPayment, active: Boolean, method: String? = null, amount: Double? = null) = io {
+        val old = db.recurring().get(r.id) ?: r
+        var upd = old.copy(active = active, paymentMethod = method ?: old.paymentMethod, amount = amount ?: old.amount)
+        if (active) upd = RecurringEngine.rollForward(upd)
+        db.recurring().upsert(upd)
+        RecurringEngine.cancelReminder(getApplication(), r.id)
+        offerUndo(if (active) "${r.name} is active" else "${r.name} deactivated") { db.recurring().upsert(old) }
+    }
+
+    fun deleteRecurring(r: RecurringPayment) = io {
+        db.recurring().delete(r)
+        offerUndo("Deleted ${r.name}") { db.recurring().upsert(r) }
+    }
+
+    /** Reverses one automatic payment from the payment history. */
+    fun undoRun(run: RecurringRun) = io {
+        val tx = db.ledger().transaction(run.transactionId)
+        db.ledger().deleteTransaction(run.transactionId)
+        db.recurring().setRunUndone(run.id, true)
+        offerUndo("Payment reversed") {
+            tx?.let { db.ledger().putTransaction(it) }
+            db.recurring().setRunUndone(run.id, false)
+        }
+    }
+
+    /** Reminder popup opened from the "due tomorrow" notification. */
+    val reminderFor = MutableStateFlow<Long?>(null)
+    fun openReminder(id: Long) { reminderFor.value = id }
+    fun closeReminder() { reminderFor.value = null }
+
+    fun runRecurringNow() = viewModelScope.launch(Dispatchers.IO) { RecurringEngine.run(getApplication()) }
 
     fun saveCategory(c: Category) = io { db.categories().upsert(c) }
 
@@ -525,8 +653,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         db.savings().deleteDepositsForGoal(g.id)
         db.savings().deleteGoal(g)
     }
-    fun addDeposit(d: SavingsDeposit) = io { db.savings().insertDeposit(d) }
-    fun deleteDeposit(d: SavingsDeposit) = io { db.savings().deleteDeposit(d) }
+    fun addDeposit(d: SavingsDeposit) = io {
+        val id = db.ledger().putDeposit(d)
+        offerUndo(if (d.amount >= 0) "Added ${d.amount.fmt()} to savings" else "Withdrew ${(-d.amount).fmt()}") { db.ledger().deleteDeposit(id) }
+    }
+    fun deleteDeposit(d: SavingsDeposit) = io {
+        db.savings().deleteDeposit(d)
+        offerUndo("Deleted savings entry") { db.ledger().putDeposit(d) }
+    }
 
     fun exportCsv(uri: Uri, onDone: (Boolean) -> Unit) = viewModelScope.launch {
         val s = state.value

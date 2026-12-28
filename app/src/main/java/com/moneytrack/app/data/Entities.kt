@@ -24,6 +24,10 @@ data class Transaction(
     val note: String = "",
     val date: Long,
     val paymentMethod: String = "Card",
+    /** Deposit created when this expense was filed under "Savings" (removed together with it). */
+    val linkedDepositId: Long? = null,
+    /** Set when this transaction was auto-recorded by a subscription or scheduled payment. */
+    val recurringId: Long? = null,
 )
 
 /** A monthly spending limit for one expense category. Applies to every month. */
@@ -69,6 +73,8 @@ val DefaultCategories = listOf(
     Category(name = "Education", emoji = "📚", color = 0xFF283593),
     Category(name = "Family / Remittance", emoji = "👨‍👩‍👧", color = 0xFF00695C),
     Category(name = "Travel", emoji = "✈️", color = 0xFF0277BD),
+    Category(name = "Savings", emoji = "🐷", color = 0xFF00897B),
+    Category(name = "Subscriptions", emoji = "🔁", color = 0xFF5E35B1),
     Category(name = "Other", emoji = "📦", color = 0xFF616161),
     Category(name = "Salary", emoji = "💼", color = 0xFF2E7D32, type = TxType.INCOME),
     Category(name = "Bonus", emoji = "🎁", color = 0xFF558B2F, type = TxType.INCOME),
@@ -151,4 +157,40 @@ data class RemoteSnapshot(
     val name: String,
     val version: Int,
     val json: String,
+)
+
+const val SAVINGS_CATEGORY = "Savings"
+const val SUBSCRIPTIONS_CATEGORY = "Subscriptions"
+
+enum class RecurringKind { SUBSCRIPTION, SCHEDULED }
+enum class Cycle { WEEKLY, MONTHLY, YEARLY }
+
+/** A subscription (e.g. Claude) or scheduled payment (e.g. rent) that the app records automatically. */
+@Entity(tableName = "recurring_payments")
+data class RecurringPayment(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kind: RecurringKind,
+    val name: String,
+    val amount: Double,
+    val categoryId: Long,
+    val paymentMethod: String,
+    /** Next due date as LocalDate.toEpochDay(). */
+    val nextDate: Long,
+    val cycle: Cycle = Cycle.MONTHLY,
+    val active: Boolean = true,
+    val note: String = "",
+    /** The due date we already sent the "due tomorrow" reminder for. */
+    val remindedFor: Long = 0,
+)
+
+/** One automatic payment made by a RecurringPayment; undone = the user reversed it. */
+@Entity(tableName = "recurring_runs", indices = [Index("recurringId")])
+data class RecurringRun(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val recurringId: Long,
+    val transactionId: Long,
+    val dueDay: Long,
+    val amount: Double,
+    val paidAt: Long,
+    val undone: Boolean = false,
 )

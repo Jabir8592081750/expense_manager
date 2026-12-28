@@ -13,6 +13,16 @@ import com.moneytrack.app.auth.AuthStore
 import com.moneytrack.app.auth.Biometric
 import com.moneytrack.app.auth.LockState
 import com.moneytrack.app.sms.SmsTracker
+import com.moneytrack.app.data.RecurringKind
+import com.moneytrack.app.recurring.RecurringEngine
+import com.moneytrack.app.recurring.RecurringWorker
+import com.moneytrack.app.ui.screens.DueReminderDialog
+import com.moneytrack.app.ui.screens.EditRecurringScreen
+import com.moneytrack.app.ui.screens.RecurringScreen
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import com.moneytrack.app.family.AppForeground
 import com.moneytrack.app.ui.screens.FamilyActions
 import com.moneytrack.app.ui.screens.FamilyScreen
@@ -87,6 +97,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         auth = AuthStore(this)
+        RecurringWorker.schedule(this)
         handleIntent(intent)
         setContent {
             val theme by vm.prefs.theme.collectAsStateWithLifecycle()
@@ -134,6 +145,11 @@ class MainActivity : FragmentActivity() {
         if (id > 0) {
             vm.openReview(id)
             intent?.removeExtra(SmsTracker.EXTRA_PENDING_ID)
+        }
+        val rid = intent?.getLongExtra(RecurringEngine.EXTRA_RECURRING_ID, -1L) ?: -1L
+        if (rid > 0) {
+            vm.openReminder(rid)
+            intent?.removeExtra(RecurringEngine.EXTRA_RECURRING_ID)
         }
     }
 
@@ -345,7 +361,43 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
     }
     val editTx: (Long) -> Unit = { id -> nav.navigate("tx?id=$id") }
 
+    // Undo for any payment: a snackbar with an Undo button after each change.
+    val snackbar = remember { SnackbarHostState() }
+    val undo by vm.undo.collectAsStateWithLifecycle()
+    LaunchedEffect(undo?.id) {
+        val a = undo ?: return@LaunchedEffect
+        val res = snackbar.showSnackbar(a.label, actionLabel = "Undo", withDismissAction = true, duration = SnackbarDuration.Long)
+        if (res == SnackbarResult.ActionPerformed) vm.performUndo(a) else vm.dismissUndo(a)
+    }
+
+    // "Due tomorrow" reminder popup (opened from the notification).
+    val reminderId by vm.reminderFor.collectAsStateWithLifecycle()
+    reminderId?.let { rid ->
+        val r = s.recurring.firstOrNull { it.id == rid }
+        if (r != null) {
+            DueReminderDialog(
+                s, r,
+                onActive = { m, a -> vm.setRecurringActive(r, true, m, a); vm.closeReminder() },
+                onDeactivate = { vm.setRecurringActive(r, false); vm.closeReminder() },
+                onDismiss = { vm.closeReminder() },
+            )
+        } else if (s.loaded && s.recurring.isNotEmpty()) {
+            LaunchedEffect(rid) { vm.closeReminder() }
+        }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) Toast.makeText(ctx, "Notifications are off, so you won't get the reminder the day before.", Toast.LENGTH_LONG).show()
+    }
+    val saveRecurring: (com.moneytrack.app.data.RecurringPayment) -> Unit = { r ->
+        vm.saveRecurring(r)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = { if (tab != null) TopAppBar(title = { Text(tab.title) }) },
         bottomBar = {
             if (tab != null) NavigationBar {
@@ -384,7 +436,33 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
                     onAddExpense = { nav.navigate("tx?type=EXPENSE") },
                     onAddIncome = { nav.navigate("tx?type=INCOME") },
                     onOpenFamily = { nav.navigate("family") },
+                    onOpenRecurring = { nav.navigate("recurring") },
                 )
+            }
+            composable(
+                "recurring?tab={tab}",
+                arguments = listOf(navArgument("tab") { type = NavType.IntType; defaultValue = 0 }),
+            ) { e ->
+                RecurringScreen(
+                    s,
+                    initialTab = e.arguments?.getInt("tab") ?: 0,
+                    onBack = { nav.popBackStack() },
+                    onAdd = { k -> nav.navigate("recurring/edit?kind=${k.name}") },
+                    onEdit = { id -> nav.navigate("recurring/edit?id=$id") },
+                    onToggle = { r, on -> vm.setRecurringActive(r, on) },
+                    onUndoRun = vm::undoRun,
+                )
+            }
+            composable(
+                "recurring/edit?id={id}&kind={kind}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("kind") { type = NavType.StringType; defaultValue = "SUBSCRIPTION" },
+                ),
+            ) { e ->
+                val id = e.arguments?.getLong("id")?.takeIf { it > 0 }
+                val kind = runCatching { RecurringKind.valueOf(e.arguments?.getString("kind") ?: "SUBSCRIPTION") }.getOrDefault(RecurringKind.SUBSCRIPTION)
+                EditRecurringScreen(s, id, kind, saveRecurring, vm::deleteRecurring, onBack = { nav.popBackStack() })
             }
             composable("history") {
                 TransactionsScreen(s, pad, { vm.shiftPeriod(-1) }, { vm.shiftPeriod(1) }, vm::resetPeriod, editTx)
@@ -472,7 +550,7 @@ private fun App(vm: MainViewModel, auth: AuthStore, bioAvailable: Boolean, onLoc
             ) { e ->
                 val id = e.arguments?.getLong("id")?.takeIf { it > 0 }
                 val type = runCatching { TxType.valueOf(e.arguments?.getString("type") ?: "EXPENSE") }.getOrDefault(TxType.EXPENSE)
-                EditTransactionScreen(s, id, type, vm::saveTransaction, vm::deleteTransaction, onBack = { nav.popBackStack() })
+                EditTransactionScreen(s, id, type, { t, g -> vm.saveTransaction(t, g) }, vm::deleteTransaction, onBack = { nav.popBackStack() })
             }
         }
     }

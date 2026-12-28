@@ -21,6 +21,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.runtime.remember
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +69,7 @@ fun EditTransactionScreen(
     s: UiState,
     txId: Long?,
     initialType: TxType,
-    onSave: (Transaction) -> Unit,
+    onSave: (Transaction, Long?) -> Unit,
     onDelete: (Transaction) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -77,10 +82,13 @@ fun EditTransactionScreen(
     var note by rememberSaveable { mutableStateOf(existing?.note ?: "") }
     var showDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    val existingGoalId = existing?.linkedDepositId?.let { dep -> s.allDeposits.firstOrNull { it.id == dep }?.goalId }
+    var goalId by rememberSaveable { mutableStateOf(existingGoalId ?: -1L) }
 
     val cats = if (type == TxType.EXPENSE) s.expenseCategories else s.incomeCategories
     val parsed = parseAmount(amount)
-    val canSave = parsed != null && cats.any { it.id == categoryId }
+    val isSavings = type == TxType.EXPENSE && s.categoryMap[categoryId]?.name == com.moneytrack.app.data.SAVINGS_CATEGORY
+    val canSave = parsed != null && cats.any { it.id == categoryId } && (!isSavings || s.goals.any { it.goal.id == goalId })
 
     Scaffold(
         topBar = {
@@ -116,6 +124,39 @@ fun EditTransactionScreen(
                         onClick = { categoryId = c.id },
                         label = { Text("${c.emoji} ${c.name}") },
                     )
+                }
+            }
+
+            if (isSavings) {
+                Text("Which savings?", style = MaterialTheme.typography.titleSmall)
+                if (s.goals.isEmpty()) {
+                    Text(
+                        "You don't have any savings yet. Create one in the Savings tab first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    var open by remember { mutableStateOf(false) }
+                    val sel = s.goals.firstOrNull { it.goal.id == goalId }
+                    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
+                        OutlinedTextField(
+                            value = sel?.let { "${it.goal.emoji} ${it.goal.name}" } ?: "",
+                            onValueChange = {},
+                            readOnly = true,
+                            placeholder = { Text("Choose a savings pot") },
+                            supportingText = if (sel != null) { { Text("Saved so far: " + com.moneytrack.app.util.formatMoney(sel.saved, s.currency)) } } else null,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                        )
+                        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            s.goals.forEach { g ->
+                                DropdownMenuItem(
+                                    text = { Text("${g.goal.emoji} ${g.goal.name} · " + com.moneytrack.app.util.formatMoney(g.saved, s.currency, false)) },
+                                    onClick = { goalId = g.goal.id; open = false },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -157,7 +198,9 @@ fun EditTransactionScreen(
                             note = note.trim(),
                             date = LocalDate.ofEpochDay(dateEpochDay).toEpochMillisNoon(),
                             paymentMethod = if (type == TxType.EXPENSE) method else "",
+                            recurringId = existing?.recurringId,
                         ),
+                        if (isSavings) goalId else null,
                     )
                     onBack()
                 },

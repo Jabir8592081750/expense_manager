@@ -195,3 +195,61 @@ interface SnapshotSourceDao {
     @Query("DELETE FROM goals") suspend fun clearGoals()
     @Query("DELETE FROM deposits") suspend fun clearDeposits()
 }
+
+@Dao
+interface RecurringDao {
+    @Query("SELECT * FROM recurring_payments ORDER BY nextDate, name")
+    fun observeAll(): Flow<List<RecurringPayment>>
+
+    @Query("SELECT * FROM recurring_payments")
+    suspend fun all(): List<RecurringPayment>
+
+    @Query("SELECT * FROM recurring_payments WHERE id = :id")
+    suspend fun get(id: Long): RecurringPayment?
+
+    @Upsert
+    suspend fun upsert(item: RecurringPayment): Long
+
+    @Delete
+    suspend fun delete(item: RecurringPayment)
+
+    @Query("SELECT * FROM recurring_runs ORDER BY paidAt DESC, id DESC")
+    fun observeRuns(): Flow<List<RecurringRun>>
+
+    @Insert
+    suspend fun insertRun(run: RecurringRun): Long
+
+    @Query("UPDATE recurring_runs SET undone = :undone WHERE id = :id")
+    suspend fun setRunUndone(id: Long, undone: Boolean)
+
+    @Query("SELECT * FROM recurring_runs WHERE transactionId = :txId LIMIT 1")
+    suspend fun runForTransaction(txId: Long): RecurringRun?
+}
+
+/** Low-level helpers used by undo and the Savings-category link. */
+@Dao
+interface LedgerDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putTransaction(t: Transaction): Long
+
+    @Query("SELECT * FROM transactions WHERE id = :id")
+    suspend fun transaction(id: Long): Transaction?
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteTransaction(id: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putDeposit(d: SavingsDeposit): Long
+
+    @Query("SELECT * FROM deposits WHERE id = :id")
+    suspend fun deposit(id: Long): SavingsDeposit?
+
+    @Query("DELETE FROM deposits WHERE id = :id")
+    suspend fun deleteDeposit(id: Long)
+
+    @Query("SELECT * FROM categories WHERE name = :name AND type = :type LIMIT 1")
+    suspend fun categoryByName(name: String, type: String): Category?
+
+    @Insert
+    suspend fun insertCategory(c: Category): Long
+}

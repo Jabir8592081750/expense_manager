@@ -72,6 +72,7 @@ fun HomeScreen(
     onAddExpense: () -> Unit,
     onAddIncome: () -> Unit,
     onOpenFamily: () -> Unit,
+    onOpenRecurring: () -> Unit,
 ) {
     val cur = s.currency
     LazyColumn(
@@ -130,6 +131,10 @@ fun HomeScreen(
                     ) { Text("+ Income", fontWeight = FontWeight.SemiBold) }
                 }
             }
+        }
+
+        if (s.periodOffset == 0) {
+            item { UpcomingPaymentsCard(s, onOpenRecurring) }
         }
 
         if (s.family.joined && s.familyPeriod.size > 1) {
