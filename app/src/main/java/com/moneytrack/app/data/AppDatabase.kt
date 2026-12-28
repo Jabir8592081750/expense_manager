@@ -11,8 +11,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         Category::class, Transaction::class, Budget::class, SavingsGoal::class, SavingsDeposit::class,
         PendingSms::class, SharedDeposit::class, RemoteSnapshot::class, PaymentMethod::class, CardBudget::class,
+        RecurringPayment::class, RecurringRun::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,6 +26,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun pendingSms(): PendingSmsDao
     abstract fun family(): FamilyDao
     abstract fun snapshotSource(): SnapshotSourceDao
+    abstract fun recurring(): RecurringDao
+    abstract fun ledger(): LedgerDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null
@@ -59,9 +62,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN linkedDepositId INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN recurringId INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recurring_payments (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, amount REAL NOT NULL, " +
+                        "categoryId INTEGER NOT NULL, paymentMethod TEXT NOT NULL, nextDate INTEGER NOT NULL, cycle TEXT NOT NULL, " +
+                        "active INTEGER NOT NULL, note TEXT NOT NULL, remindedFor INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recurring_runs (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, recurringId INTEGER NOT NULL, transactionId INTEGER NOT NULL, " +
+                        "dueDay INTEGER NOT NULL, amount REAL NOT NULL, paidAt INTEGER NOT NULL, undone INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_recurring_runs_recurringId ON recurring_runs(recurringId)")
+            }
+        }
+
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "money.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build().also { instance = it }
         }
     }
